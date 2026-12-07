@@ -74,7 +74,7 @@ fn status_from_sample(
     derivative_available: bool,
 ) -> SystemStatus {
     SystemStatus {
-        chan_poll_rate_hz: 0,
+        chan_request_code: 0,
         requested_filter: 0,
         state: RoasterState::Idle,
         bean_temp: sample.bean_temp,

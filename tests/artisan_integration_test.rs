@@ -31,7 +31,7 @@ use libreroaster::output::artisan::{ArtisanFormatter, MutableArtisanFormatter};
 /// Helper to create test SystemStatus
 fn create_test_status() -> SystemStatus {
     SystemStatus {
-        chan_poll_rate_hz: 0,
+        chan_request_code: 0,
         requested_filter: 0,
         state: RoasterState::Stable,
         bean_temp: 150.5,
@@ -53,7 +53,7 @@ fn create_test_status() -> SystemStatus {
 /// Helper to create minimal SystemStatus for ROR tests
 fn create_minimal_status(bean_temp: f32, env_temp: f32, ssr_output: f32) -> SystemStatus {
     SystemStatus {
-        chan_poll_rate_hz: 0,
+        chan_request_code: 0,
         requested_filter: 0,
         bean_temp,
         env_temp,

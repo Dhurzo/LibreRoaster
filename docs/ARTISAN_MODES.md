@@ -47,7 +47,7 @@ READ         → 0.0,120.3,150.5,0.0,0.0
 OT1 60       → heater 60 %
 OT2 50       → fan 50 %
 READ         → 0.0,121.0,151.2,0.0,0.0   (still 5 fields: no PID)
-STOP         → heater 0 %, fan 100 %, latch armed (recover: PID;OFF / START)
+STOP         → heater 0 %, fan 100 %, latch armed (recover: PID;OFF)
 ```
 
 ### Rules to know
@@ -108,7 +108,7 @@ FANPROFILE;0,30;60,60;300,80
 START              → PID starts with SV = profile at t=0
 READ               → 0.0,120.3,150.5,0.0,0.0,75.0,45.0,150.0
 ...                → SV rises on its own along the curve
-STOP               → heater 0 %, fan 100 %, latch armed (recover: PID;OFF / START)
+STOP               → heater 0 %, fan 100 %, latch armed (recover: PID;OFF)
 ```
 
 ### Rules to know

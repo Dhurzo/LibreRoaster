@@ -16,6 +16,7 @@ use embassy_time::{Duration, Instant};
 use libreroaster::common::{StubFan, StubHeater};
 use libreroaster::config::constants::{
     RoasterState, FAN_MIN_SAFETY_PCT, MAX_ROAST_TIME_SECS, OVERTEMP_THRESHOLD,
+    PID_CYCLE_TIME_MAX_MS, PID_CYCLE_TIME_MIN_MS,
 };
 use libreroaster::config::{ArtisanCommand, SystemStatus};
 use libreroaster::control::controllers::ActuatorController;
@@ -145,16 +146,15 @@ fn s1_dead_probe_manual_roast_runs_without_sensor_supervision() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S2 — (design HIGH) the serial whitelist clears a latched emergency and
-// allows immediate re-energization
+// S2 — a serial START/PREHEAT must NOT clear a latched emergency
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// START / PREHEAT / OFF are whitelisted during `fault_condition`
-// (roaster_control.rs:1004-1019) and START calls
-// `clear_emergency_explicit` (roaster_control.rs:1125-1127), so any serial
-// client that can emit START + OT1 defeats the emergency latch. This is a
+// `PID;OFF` (`ArtisanCommand::Stop`) is the only recovery. Before the fix,
+// START/PREHEAT were whitelisted during `fault_condition` and called
+// `clear_emergency_explicit`, so any serial client able to emit START + OT1
+// defeated the latch without diagnosing the cause.
 #[test]
-fn s2_serial_start_clears_latched_emergency_and_reenergizes() {
+fn s2_start_and_preheat_cannot_clear_a_latched_emergency() {
     let mut ctrl = make_control();
     let t0 = Instant::now();
 
@@ -172,94 +172,115 @@ fn s2_serial_start_clears_latched_emergency_and_reenergizes() {
         "OT1 must be rejected while fault_condition is active"
     );
 
-    // The whitelist: START is accepted during the fault and un-latches it...
-    ctrl.process_artisan_command(ArtisanCommand::StartRoast)
-        .expect("START allowed during fault");
-    assert!(
-        !ctrl.safety().is_emergency_active(),
-        "S2: START un-latches a real latched emergency"
-    );
-    assert!(
-        !ctrl.get_status().fault_condition,
-        "S2: START clears fault_condition"
-    );
+    // START and PREHEAT are no longer recovery paths: both are rejected and
+    // the latch stays armed.
+    for command in [ArtisanCommand::StartRoast, ArtisanCommand::Preheat(180.0)] {
+        let result = ctrl.process_artisan_command(command);
+        assert!(
+            matches!(
+                result,
+                Err(RoasterError::InvalidState {
+                    source: Some("fault_condition_active")
+                })
+            ),
+            "{command:?} must be rejected while latched, got {result:?}"
+        );
+        assert!(
+            ctrl.safety().is_emergency_active(),
+            "{command:?} must not clear the emergency latch"
+        );
+        assert!(
+            ctrl.get_status().fault_condition,
+            "{command:?} must not clear fault_condition"
+        );
+        assert_eq!(ctrl.get_state(), RoasterState::Error);
+    }
 
-    // ...and the heater can be re-energized immediately afterwards.
+    // `PID;OFF` is the sanctioned recovery and the only way back to Idle.
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF must recover");
+    assert!(!ctrl.safety().is_emergency_active());
+    assert!(!ctrl.get_status().fault_condition);
+    assert_eq!(ctrl.get_state(), RoasterState::Idle);
+
+    // Only now can the heater be re-energized.
     ctrl.process_artisan_command(ArtisanCommand::SetHeater(100))
-        .expect("re-energization accepted after START");
+        .expect("re-energization accepted after PID;OFF");
     let t1 = Instant::now();
     tick(&mut ctrl, 150.0, 25.0, t1);
     assert!(
         ctrl.get_status().ssr_output > 0.0,
-        "S2: heater re-energized one tick after a latched overtemp"
+        "S2: heater re-energized after explicit PID;OFF recovery"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S3 — (OPERATIVO) PID;CT accepts an unbounded u32 → regulation freezes
+// S9 — the control layer clamps `PID;CT` even when the parser is bypassed
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// `parse_pid_subcommand` accepts any u32 (parser.rs:390-402, only a 10 ms
-// floor). With `PID;CT 4294967295`, `update_pid_control`'s throttle
-// (`cycle_ms = pid_cycle_time_ms.max(10)`, roaster_control.rs:1673) never
-// expires after the first cycle: the PID stops computing and the heater holds
-// its last output with zero regulation. The temporal backstops still run.
+// The parser bounds `PID;CT` to `PID_CYCLE_TIME_MIN_MS..=PID_CYCLE_TIME_MAX_MS`,
+// but a direct `ArtisanCommand::SetPidCycleTime` call used to store any u32.
+// With `u32::MAX`, `update_pid_control`'s throttle never expires and
+// regulation freezes on the last output. The handler now clamps.
 #[test]
-fn s3_pid_cycle_time_huge_freezes_regulation() {
-    // Frozen-throttle control: PID;CT = u32::MAX.
-    let mut frozen = make_control();
+fn s3_pid_cycle_time_huge_is_clamped_by_the_control_layer() {
+    let mut ctrl = make_control();
+
+    ctrl.process_artisan_command(ArtisanCommand::SetPidCycleTime(u32::MAX))
+        .expect("PID;CT max is accepted but clamped");
+    assert_eq!(
+        ctrl.get_status().pid_cycle_time_ms,
+        PID_CYCLE_TIME_MAX_MS,
+        "S9: u32::MAX must be clamped to the documented maximum"
+    );
+
+    ctrl.process_artisan_command(ArtisanCommand::SetPidCycleTime(0))
+        .expect("PID;CT zero is accepted but clamped");
+    assert_eq!(
+        ctrl.get_status().pid_cycle_time_ms,
+        PID_CYCLE_TIME_MIN_MS,
+        "S9: 0 ms must be clamped to the documented minimum"
+    );
+}
+
+#[test]
+fn s3_bounded_cycle_time_resumes_regulation_after_the_max_interval() {
+    let mut ctrl = make_control();
     let t0 = Instant::now();
-    tick(&mut frozen, 25.0, 30.0, t0);
-    frozen
-        .process_artisan_command(ArtisanCommand::SetPidGain(1.0, 0.05, 0.0))
+    tick(&mut ctrl, 25.0, 30.0, t0);
+    ctrl.process_artisan_command(ArtisanCommand::SetPidGain(1.0, 0.05, 0.0))
         .expect("PIDGAIN");
-    frozen
-        .process_artisan_command(ArtisanCommand::SetPidCycleTime(u32::MAX))
-        .expect("PID;CT max");
-    frozen
-        .process_artisan_command(ArtisanCommand::Preheat(50.0))
+    ctrl.process_artisan_command(ArtisanCommand::SetPidCycleTime(u32::MAX))
+        .expect("PID;CT max (clamped)");
+    ctrl.process_artisan_command(ArtisanCommand::Preheat(50.0))
         .expect("preheat");
-    assert_eq!(frozen.get_status().pid_cycle_time_ms, u32::MAX);
 
     let t1 = t0 + Duration::from_millis(330);
-    tick(&mut frozen, 25.0, 30.0, t1);
-    let first_output = frozen.get_status().ssr_output;
+    tick(&mut ctrl, 25.0, 30.0, t1);
+    let first_output = ctrl.get_status().ssr_output;
     assert!(
         first_output > 0.0 && first_output < 100.0,
         "first PID cycle lands mid-range (kp=1, error 25 °C)"
     );
 
-    // 40 ticks with a persistent 25 °C error: a live PID integrates; the
-    // frozen throttle must not move.
+    // The bounded maximum still throttles, so the next few ticks hold the
+    // output. After the max interval the PID must compute again instead of
+    // staying frozen forever.
     for i in 0..40 {
         let t = t0 + Duration::from_millis(330 * (i + 2));
-        tick(&mut frozen, 25.0, 30.0, t);
+        tick(&mut ctrl, 25.0, 30.0, t);
     }
-    assert_eq!(
-        frozen.get_status().ssr_output,
-        first_output,
-        "S3: PID;CT u32::MAX freezes regulation — output never recomputed"
-    );
+    assert_eq!(ctrl.get_status().ssr_output, first_output);
 
-    // Live control with the default cycle time (~100 ms): the same persistent
-    // error makes the I-term integrate and the output climb — proving the
-    // freeze is caused by the unbounded cycle time, not by the scenario.
-    let mut live = make_control();
-    let u0 = Instant::now();
-    tick(&mut live, 25.0, 30.0, u0);
-    live.process_artisan_command(ArtisanCommand::SetPidGain(1.0, 0.05, 0.0))
-        .expect("PIDGAIN");
-    live.process_artisan_command(ArtisanCommand::Preheat(50.0))
-        .expect("preheat");
-    for i in 0..40 {
-        let t = u0 + Duration::from_millis(330 * (i + 1));
-        tick(&mut live, 25.0, 30.0, t);
-    }
-    assert!(
-        live.get_status().ssr_output > frozen.get_status().ssr_output,
-        "S3 control: a live PID must integrate above the frozen output ({} vs {})",
-        live.get_status().ssr_output,
-        frozen.get_status().ssr_output
+    let t2 = t0 + Duration::from_millis(u64::from(PID_CYCLE_TIME_MAX_MS) + 1_000);
+    // Refresh the command clock so the comms-idle backstop (15 s with the
+    // heater on) cannot mask the PID throttle under test.
+    ctrl.status_mut().last_command_received_at_ms = t2.as_millis();
+    tick(&mut ctrl, 25.0, 30.0, t2);
+    assert_ne!(
+        ctrl.get_status().ssr_output,
+        first_output,
+        "S9: after the bounded max interval the PID must recompute"
     );
 }
 

@@ -121,8 +121,10 @@ pub(crate) enum MarkerOutcome {
 /// | `on_setpoint_override` (`PID;SV`) | — | — | — | — | stopped if ramping past the grace window; re-arm cancelled |
 ///
 /// EmergencyStop has NO method by design: the latch keeps the pending CHARGE
-/// marker and the batch state so a CHARGE sent while latched (N2) still
-/// anchors the recovered roast. Every recovery/new-roast path
+/// marker and the batch state until recovery. Note that a wire `PID;OFF`
+/// recovery also runs `on_stop` (it is a stop), so a marker sent *while
+/// latched* is cleared with the stopped batch: send `CHARGE` after `PID;OFF`
+/// and before `START` to anchor the next roast. Every recovery/new-roast path
 /// (`on_recovery`, `on_new_roast`) stops a stale follower on the way back,
 /// so no orphaned follower can drive the heater.
 impl BatchState {
@@ -147,8 +149,9 @@ impl BatchState {
         self.stop_follower();
     }
 
-    /// Latch recovery (`clear_emergency_explicit`, N2): the roast anchors go,
-    /// a CHARGE marker sent while latched is KEPT for the recovered roast.
+    /// Latch recovery (`clear_emergency_explicit`, N2): the roast anchors go;
+    /// this method alone keeps a pending CHARGE marker. A wire `PID;OFF` then
+    /// runs `on_stop` and clears it, so re-send `CHARGE` before `START`.
     pub(crate) fn on_recovery(&mut self) {
         self.reset_detection();
         self.batch_dropped = false;

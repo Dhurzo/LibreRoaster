@@ -165,7 +165,8 @@ fn h1_latch_recovery_starts_pid_clean() {
     // Internal latch 60 s with BT sagging to 215.
     s.c.emergency_shutdown("repro").ok();
     s.run(60.0, |_| 215.0, |_| 235.0);
-    // Recovery with START.
+    // Recovery with PID;OFF, then START (S2: START alone is not a recovery).
+    assert!(s.cmd(ArtisanCommand::Stop));
     assert!(s.cmd(ArtisanCommand::StartRoast));
     s.run(0.33, |_| 215.0, |_| 235.0);
     let i_after = s.c.dispatch().pid_integrator_value();
@@ -387,8 +388,13 @@ fn h11_pid_on_while_latched_is_rejected() {
     );
     assert!(s.c.safety().is_emergency_active());
     assert_eq!(s.c.get_status().ssr_output, 0.0);
-    // START is the sanctioned recovery.
-    assert!(s.cmd(ArtisanCommand::StartRoast));
+    // S2: START is not a recovery; PID;OFF is.
+    assert!(
+        !s.cmd(ArtisanCommand::StartRoast),
+        "H11: START while latched must be rejected"
+    );
+    assert!(s.c.safety().is_emergency_active());
+    assert!(s.cmd(ArtisanCommand::Stop));
     assert!(!s.c.safety().is_emergency_active());
 }
 

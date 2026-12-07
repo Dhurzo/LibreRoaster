@@ -226,7 +226,7 @@ exceeds the RoR guard and the firmware correctly latches
    switch RIGHT with the heater on for more than 1.5 s (expect
    `Heat source not detected`), and boot with the switch LEFT while the heater is
    off (expect `SSR stuck-on` after 10 samples). Recover by moving the switch
-   RIGHT and using `PID;OFF`, `START`, `PREHEAT`, or a reset. Full runbook:
+   RIGHT and using `PID;OFF` (then `START`/`PREHEAT` if needed), or a reset. Full runbook:
    [`WOKWI_ROAST_PRESET.md`](WOKWI_ROAST_PRESET.md).
 
 7. Actuator check: the red LED and LA D0 follow the requested `OT1` duty;
@@ -459,7 +459,7 @@ normal first slew step. After the comms-idle latch the heater is forced off
 
 Recovery and keepalive:
 
-- Recover with `PID;OFF`, `PREHEAT`, or `START`.
+- Recover with `PID;OFF`; only then can you `PREHEAT` or `START` again.
 - While the heater is energized, send `READ` or `STATUS` every 5–10 s.
   `STREAM;ON` is output-only and does **not** refresh the timer.
 - Artisan polls `READ` once per sampling interval (default 2 s), so a normal
@@ -543,7 +543,7 @@ the Wokwi log verifier, and writes an optional `--json-out` artifact.
 5. Use F1 for the handshake and `READ`/`STATUS`; F3 for `START`/`Heating`; F4 for a full
    696 s public-curve recording; or F5 for closed-loop heater/fan dynamics. While the heater is energized, Artisan's polling keeps the 15 s
    comms-idle guard satisfied. If Artisan disconnects, the firmware can latch; reconnect and
-   recover with `PID;OFF`, `START`, or `PREHEAT`.
+   recover with `PID;OFF`, then `START` or `PREHEAT`.
 
 6. Stop the bridge with Ctrl-C. It removes the symlink. Restarting the bridge recreates the same
    port.
@@ -684,7 +684,7 @@ CONSOLE=uart0 ESP_EMU=/path/to/esp-emu ./scripts/sim-esp-emu.sh
 | `chip-max31856` is missing | Re-run the prepare script; check `sim/wokwi/chips/max31856.chip.wasm` and the `[[chip]]` paths in `wokwi.toml` |
 | Firmware does not boot | Check `libreroaster.bin` exists and `wokwi.toml` points to it; rebuild with the prepare script. If Wokwi rejects the merged image, set `firmware = "libreroaster.elf"` (Wokwi also accepts ELF) |
 | No boot log / no `READ` response | Serial monitor must be on UART0 at 115200; another transport may own the session (wait 60 s or reset) |
-| `ERR safety_fault Comms idle timeout` after `PREHEAT`/`START`/`OT1` | No inbound command for 15 s while the heater is on. Send `READ` or `STATUS` every 5–10 s; recover with `PID;OFF`/`PREHEAT`/`START`. See §3.5 |
+| `ERR safety_fault Comms idle timeout` after `PREHEAT`/`START`/`OT1` | No inbound command for 15 s while the heater is on. Send `READ` or `STATUS` every 5–10 s; recover with `PID;OFF`, then `PREHEAT`/`START`. See §3.5 |
 | Green 1 Hz plus red SSR LED after `PREHEAT 200` | Expected: Preheating blink plus heater output. It still needs the 15 s keepalive; see §3.5 |
 | F2 self-test says "Temperature out of expected range" | Expected with the hot BT 200 °C / ET 220 °C defaults; the self-test window is −50…100 °C. Not a fault. Set the sliders to 25 °C for a cold-boot log |
 | F2 aborts with both channels dead at boot | Check chip VCC/GND and CS/SCK/MOSI/MISO; use F1 to isolate the board/UART first |
@@ -698,7 +698,7 @@ CONSOLE=uart0 ESP_EMU=/path/to/esp-emu ./scripts/sim-esp-emu.sh
 | Artisan does not list `/tmp/libreroaster-wokwi` | PTYs are not enumerated; type the path into the editable Comm Port field |
 | Artisan cannot open the bridge port | Close the Wokwi serial monitor and any other bridge; only one client should own the serial session |
 | Artisan connects but `READ` returns nothing | Confirm the bridge says `Connected`, the baud is 115200, and Artisan DTR/RTS are disabled; check the Wokwi serial monitor is closed |
-| Artisan disconnects mid-roast | Reconnect Artisan; if the heater was on, the 15 s comms-idle latch may have fired. Recover with `PID;OFF`, `START`, or `PREHEAT` |
+| Artisan disconnects mid-roast | Reconnect Artisan; if the heater was on, the 15 s comms-idle latch may have fired. Recover with `PID;OFF`, then `START` or `PREHEAT` |
 | `Permission denied` creating the bridge link | Use a path you own under `/tmp` or your home directory; do not create it under `/dev` |
 
 ## 8. Safety boundary

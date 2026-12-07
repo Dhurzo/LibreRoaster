@@ -941,8 +941,13 @@ async fn update_status_led_stage() {
 /// Execute one iteration of the control loop tick.
 ///
 /// Extracted from `control_loop_task` for testability. Contains the full tick
-/// sequence: drain commands → read sensors → error checks → control update →
+/// sequence: read sensors → drain commands → error checks → control update →
 /// LEDC write → watchdog feed → telemetry emit → finalize.
+///
+/// Sensors are sampled *before* commands are drained (S7): a `READ` handled in
+/// this tick then reports the fresh sample instead of the previous tick's
+/// ~0.3 s-old state, and a command that would re-energize is evaluated
+/// against the just-latched over-temperature instead of the prior reading.
 ///
 /// Does NOT include the `Timer::after(CONTROL_LOOP_PERIOD_MS)` — that's the
 /// caller's responsibility.
@@ -954,9 +959,11 @@ async fn control_loop_tick(tick_state: &mut TickState, output_channel: &OutputCh
     let guard_total_timeouts = ledc_guard::total_timeouts();
     let guard_timeout_happened = guard_total_timeouts != tick_state.last_guard_total_timeouts;
 
-    drain_commands(tick_state).await;
-
+    // S7: sample first so this tick's READ response and command decisions use
+    // the current sensor state, not the previous tick's snapshot.
     read_sensors(tick_state, guard_timeout_happened, output_channel).await;
+
+    drain_commands(tick_state).await;
 
     // C3: Track consecutive sensor errors — trigger emergency shutdown at threshold.
     if tick_state.sensor_err.is_some() {

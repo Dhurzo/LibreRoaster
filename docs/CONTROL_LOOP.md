@@ -62,8 +62,8 @@ pub async fn control_loop_task() {
 
 | # | Stage | Function | Approx. time | Description |
 |---|-------|----------|--------------|-------------|
-| 1 | **Drain Commands** | `drain_commands()` | ~0 ms | Empties `artisan_channel`, runs `RoasterControl::process_artisan_command()` |
-| 2 | **Read Sensors** | `read_sensors()` | **~210 ms** | Reads both MAX31856 in parallel (async), fault debounce 5 ticks, updates `SystemStatus` |
+| 1 | **Read Sensors** | `read_sensors()` | **~210 ms** | Reads both MAX31856 in parallel (async), fault debounce 5 ticks, updates `SystemStatus` |
+| 2 | **Drain Commands** | `drain_commands()` | ~0 ms | Empties `artisan_channel`, runs `RoasterControl::process_artisan_command()` against the fresh sample |
 | 3 | **Control Update** | `update_control_stage()` | ~1‑2 ms | Calls `RoasterControl::update_control()` — safety, PID/manual, SSR, fan, charge detection |
 | 4 | **LEDC Guard** | `log_ledc_stage()` | ~0 ms | Logs zero‑cross guard timeouts |
 | 5 | **Watchdog Feed** | `feed_watchdog_stage()` | ~0 ms | Feeds RTC WDT + BT heartbeat; 2 consecutive failures = emergency |
@@ -71,22 +71,12 @@ pub async fn control_loop_task() {
 | 7 | **Status LED** | `update_status_led_stage()` | ~0 ms | Pattern based on `RoasterState` + `fault_condition` (riscv32 only) |
 | 8 | **Finalize Tick** | `finalize_tick()` | ~0 ms | Clears the stage tracker; logs tick elapsed / guard / watchdog summary (debug) |
 
-### 3.1 Drain Commands
+> Sensors are sampled **before** commands are drained. A `READ` answered in
+> the same tick therefore carries the current sample, not the previous tick's
+> ~0.3 s-old state, and a re-energizing command is evaluated against a
+> just-latched over-temperature.
 
-```rust
-// src/application/tasks.rs — drain_commands()
-async fn drain_commands(tick_state: &mut TickState) {
-    let cmd_channel = ServiceContainer::get_artisan_channel();
-    while let Ok(traced_command) = cmd_channel.try_receive() {
-        let outcome = ServiceContainer::with_roaster_async(|roaster| {
-            roaster.process_artisan_command(traced_command.command)
-        }).await;
-        // Emits STATUS/READ responses via output_channel
-    }
-}
-```
-
-### 3.2 Read Sensors
+### 3.1 Read Sensors
 
 ```rust
 // src/application/tasks.rs — read_sensors()
@@ -101,6 +91,21 @@ async fn read_sensors(...) {
 
 - **Fault debounce:** 5 consecutive ticks per channel (`SENSOR_FAULT_DEBOUNCE = 5`) before NaN + `fault_condition`.
 - `last_temp_read` updates **only if at least one channel is clean** (prevents false PID stale‑hold).
+
+### 3.2 Drain Commands
+
+```rust
+// src/application/tasks.rs — drain_commands()
+async fn drain_commands(tick_state: &mut TickState) {
+    let cmd_channel = ServiceContainer::get_artisan_channel();
+    while let Ok(traced_command) = cmd_channel.try_receive() {
+        let outcome = ServiceContainer::with_roaster_async(|roaster| {
+            roaster.process_artisan_command(traced_command.command)
+        }).await;
+        // Emits STATUS/READ responses via output_channel
+    }
+}
+```
 
 ### 3.3 Control Update
 
@@ -196,7 +201,7 @@ let desired_output = if safety.is_emergency_active() {
 
 `RoasterControl::update_pid_control()`
 
-- **Throttle:** `pid_cycle_time_ms` (default 100 ms, configurable via `PID;CT`, floor 10 ms)
+- **Throttle:** `pid_cycle_time_ms` (default 100 ms, configurable via `PID;CT`, clamped to `10..=60000` ms by the parser and again by the control handler)
 - **RoR‑follow:** the follower's setpoint is stepped on every control tick; the temperature profile interpolation is suspended while RoR‑follow runs
 - **Profile following:** interpolates `active_profile.target_at(elapsed_secs)`
 - **Stale hold (in the output selector, before `update_pid_control` is called):** if sensor data > 500 ms old → hold last *applied* output (not PID intent)
@@ -252,8 +257,9 @@ ServiceContainer::with_roaster_async(|roaster| {
 ### 5.2 Command Dispatch (`process_artisan_command`)
 
 `RoasterControl::process_artisan_command()` applies the safety-latch whitelist: monitoring,
-handshake, stop, and explicit-recovery commands are accepted while latched; re-energizing commands
-are rejected with `ERR fault_condition_active`. The authoritative command list and error tokens are
+handshake and stop commands are accepted while latched, with `PID;OFF` as the explicit recovery;
+`START`, `PREHEAT`, `PID;ON` and every other re-energizing command are rejected with
+`ERR fault_condition_active`. The authoritative command list and error tokens are
 in [`PROTOCOL.md`](PROTOCOL.md).
 
 ### 5.3 Internal Command Flow (`process_command`)
@@ -333,10 +339,10 @@ Idle ──PREHEAT──► Preheating ──START──► Heating ──conver
   └────EMERGENCY/FAULT──────► Error (latched)
                                 │
                                 ▼
-                         PID;OFF / START / PREHEAT → clear_emergency_explicit() → Idle
+                         PID;OFF → clear_emergency_explicit() → Idle
 ```
 
-- **Emergency latch** (`safety.is_emergency_active()` + `status.fault_condition`): set by safety traps; cleared only by explicit operator recovery — `PID;OFF` (`ArtisanCommand::Stop`), `START`, `PREHEAT`, or the internal `StopRoast` — all routing through `clear_emergency_explicit()`. `PID;ON` never clears the latch.
+- **Emergency latch** (`safety.is_emergency_active()` + `status.fault_condition`): set by safety traps; cleared only by explicit operator recovery — `PID;OFF` (`ArtisanCommand::Stop`) or the internal `StopRoast` — both routing through `clear_emergency_explicit()`. `START`, `PREHEAT` and `PID;ON` never clear the latch.
 - **Cooldown latch** (`cooling_active`): set by `stop_streaming()` (including a wire `STOP` or
   `PID;OFF`), cleared by BT < 60 °C (a real reading > 0), a new roast, a re-energizing
   `OT1>0`/`UP`, or the internal `StopRoast` recovery. A wire `PID;OFF` clears the emergency latch

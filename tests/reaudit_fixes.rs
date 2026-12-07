@@ -250,7 +250,8 @@ fn n2_stop_then_preheat_and_ot1_has_no_stale_roast_anchor() {
     s.run(300.0, |t| 95.0 + 0.18 * (t - tr), |_| 225.0);
     assert!(s.cmd(ArtisanCommand::EmergencyStop)); // wire STOP
     s.run(60.0, |_| 140.0, |_| 180.0);
-    assert!(s.cmd(ArtisanCommand::Preheat(180.0))); // recovery, empty drum
+    assert!(s.cmd(ArtisanCommand::Stop)); // PID;OFF: only recovery
+    assert!(s.cmd(ArtisanCommand::Preheat(180.0))); // empty drum
     assert!(s.cmd(ArtisanCommand::SetHeater(50))); // operator takes over
     s.first_fault = None; // forget the deliberate STOP latch
     s.run(2400.0, |_| 180.0, |_| 200.0);

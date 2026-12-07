@@ -45,8 +45,8 @@ no intermediate queue-processor task. The control loop is the application core.
 The loop runs on a 100 ms timer, but the real tick is approximately 310–330 ms because each tick
 waits for the MAX31856 one-shot conversion (210 ms). A tick runs these stages in order:
 
-1. drain commands from the shared channel;
-2. read both thermocouple channels;
+1. read both thermocouple channels;
+2. drain commands from the shared channel;
 3. update control (safety, PID or manual output, profiles, charge detection);
 4. write actuator state through the guarded LEDC path and log guard timeouts;
 5. feed the software and hardware watchdogs;

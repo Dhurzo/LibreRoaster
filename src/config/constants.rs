@@ -94,6 +94,13 @@ pub const MAX_VALID_TEMP: f32 = 350.0;
 /// Sensor conversion (~210 ms, `MAX31856_CONVERSION_TIME_MS`) exceeds this
 /// interval; see stale-data guard in `update_control()` (`TEMP_VALIDITY_TIMEOUT_MS`).
 pub const PID_SAMPLE_TIME_MS: u32 = 100;
+/// Lowest accepted `PID;CT` cycle time in milliseconds. Anything shorter has
+/// no regulatory value and would run the PID on the same sensor sample.
+pub const PID_CYCLE_TIME_MIN_MS: u32 = 10;
+/// Highest accepted `PID;CT` cycle time in milliseconds. Beyond this the
+/// throttle stops recomputing the PID between control-loop ticks, freezing
+/// regulation on the last output.
+pub const PID_CYCLE_TIME_MAX_MS: u32 = 60_000;
 /// MAX31856 thermocouple read time in milliseconds (legacy interval).
 /// Kept for API compatibility; the real one-shot wait is
 /// `MAX31856_CONVERSION_TIME_MS` (210 ms). Exceeds `PID_SAMPLE_TIME_MS`;
@@ -325,13 +332,15 @@ pub enum ArtisanCommand {
     /// emergency/fault (operator recovery to `Idle`).
     Stop,
     /// `STOP` — operator emergency stop: cuts heat, forces fan 100 %, and
-    /// arms the safety latch (recovery via `PID;OFF`/`START`/`PREHEAT`).
+    /// arms the safety latch (recovery only via `PID;OFF`).
     EmergencyStop,
     /// Increment heater output one step.
     IncreaseHeater,
     /// Decrement heater output one step.
     DecreaseHeater,
-    /// `CHAN` — configure reported channel count.
+    /// `CHAN;<code>` — Artisan's channel request. The value is not a plain
+    /// polling rate: its last two digits select the CH3/CH4 mask, and the
+    /// emitter keeps its own cadence. Recorded for observability only.
     Chan(u16),
     /// `UNITS` — select temperature display units.
     Units(bool),
@@ -1107,9 +1116,11 @@ pub struct SystemStatus {
     /// Millis-since-boot timestamp of the last received Artisan command.
     /// Used by the comms idle timeout safety check. 0 = no command yet.
     pub last_command_received_at_ms: u64,
-    /// Artisan `CHAN` polling-rate request (Hz), recorded by `handle_chan`.
-    /// Informational for now — the telemetry emitter keeps its own 1 Hz cadence.
-    pub chan_poll_rate_hz: u16,
+    /// Raw `CHAN;<code>` argument recorded by `handle_chan`. This is not a
+    /// plain polling rate: the last two digits are the CH3/CH4 mask requested
+    /// by Artisan, and the emitter ignores the rate (it keeps its own 1 Hz
+    /// cadence). Kept verbatim for observability and for `read_extra_channels`.
+    pub chan_request_code: u16,
     /// Artisan `FILT` filter request, recorded by `handle_filt`. The
     /// firmware applies its own internal EMA alpha; the host's request is
     /// preserved for observability.
@@ -1154,7 +1165,7 @@ impl Default for SystemStatus {
             pid_output_min: 0.0,
             pid_output_max: 100.0,
             last_command_received_at_ms: 0,
-            chan_poll_rate_hz: 0,
+            chan_request_code: 0,
             requested_filter: 0,
         }
     }

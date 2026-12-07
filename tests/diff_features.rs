@@ -811,9 +811,9 @@ proptest! {
 // ── Merge audit: N-fixes × DIFF features interactions ──
 
 #[test]
-fn e1_n2_charge_marker_while_latched_anchors_post_recovery_roast() {
-    // CHARGE is accepted while latched (pure marker); START recovers AND
-    // starts a new roast; the pending marker (within grace) must anchor it.
+fn e1_n2_charge_marker_after_recovery_anchors_post_recovery_roast() {
+    // PID;OFF recovers, then CHARGE marks the batch; START starts a new roast
+    // and the pending marker (within grace) must anchor it.
     let _g = lock();
     let mut s = Sim::new();
     assert!(s.cmd(ArtisanCommand::SetFan(40)));
@@ -824,6 +824,7 @@ fn e1_n2_charge_marker_while_latched_anchors_post_recovery_roast() {
     s.run(60.0, |_| 200.0, |_| 220.0);
     assert!(s.cmd(ArtisanCommand::EmergencyStop));
     s.run(1.0, |_| 199.0, |_| 220.0);
+    assert!(s.cmd(ArtisanCommand::Stop)); // PID;OFF: only recovery
     assert!(s.cmd(ArtisanCommand::Charge(Some(300))));
     s.run(1.0, |_| 199.0, |_| 220.0);
     assert!(s.cmd(ArtisanCommand::StartRoast));
@@ -850,6 +851,7 @@ fn e1_n2_recovery_drops_old_anchor_and_accepts_fresh_marker() {
     assert!(s.c.get_status().charge_detected);
     assert!(s.cmd(ArtisanCommand::EmergencyStop));
     s.run(1.0, |_| 199.0, |_| 220.0);
+    assert!(s.cmd(ArtisanCommand::Stop)); // PID;OFF: only recovery
     assert!(s.cmd(ArtisanCommand::StartRoast));
     s.run(1.0, |_| 198.0, |_| 220.0);
     assert!(

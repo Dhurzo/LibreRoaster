@@ -167,8 +167,8 @@ the timer.
   extension for custom clients. Artisan only needs `READ`; enabling the stream can cost a `READ`
   sample because both share the wire.
 - **Use `PID;OFF` to recover from a latch.** `STOP` is an emergency stop that arms the safety latch.
-  `PID;OFF` un-latches and returns to `Idle`; `START` and `PREHEAT` are deliberate re-energizing
-  actions that also clear the latch. `PID;ON` never clears a latch.
+  `PID;OFF` is the only un-latch and returns to `Idle`; `START` and `PREHEAT` are rejected while
+  the latch is armed. `PID;ON` never clears a latch.
 - **Watch Artisan's PID handshake.** Pressing *PID ON* sends Artisan's own gains, `PID;CHAN;1`
   (feedback on ET, not BT), cycle time, limits, and `PID;ON`. If you want bean-temperature control,
   set Artisan's PID input to channel 2. Never enable “PID ON at CHARGE”; an automatic `PID;ON`
@@ -218,7 +218,7 @@ the pin map is in [`HARDWARE.md`](HARDWARE.md). A simulated-sensors build is a u
 ### Heater stays at 0 %
 
 Check `STATUS` field 20 (`FaultFlag`). If it is `1`, the safety latch is armed: recover with
-`PID;OFF`, or deliberately re-energize with `START`/`PREHEAT`. If the fault flag is `0`, check the
+`PID;OFF`, then deliberately re-energize with `START`/`PREHEAT`. If the fault flag is `0`, check the
 SSR output and the hardware status in the debug log; the `heat-sense` feature is opt-in and must
 match the board's current-sense circuit.
 

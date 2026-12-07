@@ -52,7 +52,7 @@ use mock_usb_driver::MockUsbCdcDriver;
 /// Create a standard test SystemStatus for READ response validation.
 fn test_status() -> SystemStatus {
     SystemStatus {
-        chan_poll_rate_hz: 0,
+        chan_request_code: 0,
         requested_filter: 0,
         state: RoasterState::Stable,
         bean_temp: 155.7,

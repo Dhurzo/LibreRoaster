@@ -313,10 +313,11 @@ impl RoasterControl {
         current_time: Instant,
     ) -> Result<(), RoasterError> {
         if matches!(command, RoasterCommand::StopRoast) {
-            // `StopRoast` is the *single* explicit recovery path (operator
-            // presses stop-and-recover). It stops streaming AND un-latches a
-            // held emergency / fault, so the roaster can resume. No other
-            // command path clears the latch.
+            // `StopRoast` is the internal stop-and-recover path. It stops
+            // streaming AND un-latches a held emergency / fault, so the
+            // roaster can resume. The wire `PID;OFF` performs the same
+            // recovery in `process_artisan_command`; no other command path
+            // clears the latch.
             self.stop_streaming()?;
             self.clear_emergency_explicit();
             return Ok(());
@@ -499,7 +500,7 @@ impl RoasterControl {
     fn stop_streaming(&mut self) -> Result<(), RoasterError> {
         self.dispatch.stop_streaming(&mut self.status);
         // Do NOT repaint the roaster state to `Idle` while the emergency latch
-        // is still armed. `OFF` with the latch armed runs
+        // is still armed. `PID;OFF` with the latch armed runs
         // `clear_emergency_explicit` first (see `process_artisan_command`), so
         // through that path the latch is already cleared and `Idle` applies.
         // But `handle_emergency_stop` and other internal callers reach
@@ -584,11 +585,11 @@ impl RoasterControl {
     /// flag, returning the roaster to a recoverable `Idle` state.
     ///
     /// This is the **only** sanctioned recovery path. It is invoked from
-    /// `RoasterCommand::StopRoast` (the operator's explicit stop-and-recover
-    /// action). Artisan's plain `STOP` and `EmergencyStop`, plus any internal
-    /// `stop_streaming()` call site, must NOT clear the latch — otherwise the
-    /// emergency just armed is un-latched a single tick later and nothing
-    /// prevents immediate re-energizing.
+    /// `RoasterCommand::StopRoast` and from the wire `PID;OFF`
+    /// (`ArtisanCommand::Stop`). Artisan's plain `STOP`, `START`, `PREHEAT`
+    /// and any internal `stop_streaming()` call site must NOT clear the latch
+    /// — otherwise the emergency just armed is un-latched a single tick later
+    /// and nothing prevents immediate re-energizing.
     pub fn clear_emergency_explicit(&mut self) {
         self.safety.clear_emergency();
         self.status.fault_condition = false;
@@ -1296,14 +1297,15 @@ impl RoasterControl {
         // Reject all commands when a fault condition is active. Prevents
         // heater ramp commands from worsening an over-temp situation detected
         // between sensor reads.
-        // Exception: READ, STATUS, STOP, START, PREHEAT and the handshake
+        // Exception: READ, STATUS, STOP, EmergencyStop and the handshake
         // commands CHAN/UNITS/FILT are always allowed.
         // READ/STATUS are monitoring; STOP/EmergencyStop are safety; and
-        // START/PREHEAT are the operator's deliberate re-energize actions —
-        // the handlers clear the held latch, so the manual flow after a STOP
-        // is not bricked until `OFF`.
+        // START/PREHEAT are deliberately NOT whitelisted: they must not
+        // re-energize until the operator recovers with `PID;OFF`, so a serial
+        // client cannot defeat a latched over-temp or a stuck SSR by sending
+        // START + OT1.
         // CHAN/UNITS/FILT are pure handshake/display-state commands with no
-        // actuator or latch side effects (handle_chan records the poll rate +
+        // actuator or latch side effects (handle_chan records the request code +
         // acks; handle_filt records the requested filter + acks; handle_units
         // only switches the display scale). Rejecting them would break
         // Artisan reconnects: the ArduinoTC4 driver hard-fails its
@@ -1318,8 +1320,6 @@ impl RoasterControl {
                 | crate::config::ArtisanCommand::StatusReport
                 | crate::config::ArtisanCommand::Stop
                 | crate::config::ArtisanCommand::EmergencyStop
-                | crate::config::ArtisanCommand::StartRoast
-                | crate::config::ArtisanCommand::Preheat(_)
                 | crate::config::ArtisanCommand::Chan(_)
                 | crate::config::ArtisanCommand::Units(_)
                 | crate::config::ArtisanCommand::Filt(_)
@@ -1368,16 +1368,16 @@ impl RoasterControl {
             }
             crate::config::ArtisanCommand::Stop => {
                 // `STOP` on the wire parses to `EmergencyStop` and arms the
-                // emergency latch, and the sanctioned un-latch path
-                // (`RoasterCommand::StopRoast → clear_emergency_explicit`) has
-                // no producer in production code. There is no bare `OFF` on
-                // the wire — the recovery command is `PID;OFF` (or `PID,OFF`),
+                // emergency latch, and the internal
+                // `RoasterCommand::StopRoast → clear_emergency_explicit` path
+                // has no protocol producer. There is no bare `OFF` on the
+                // wire — the recovery command is `PID;OFF` (or `PID,OFF`),
                 // which parses to `ArtisanCommand::Stop`. Make it the
-                // *unconditional* recovery: if any fault or emergency latch is active, clear
-                // it BEFORE running the normal stop, so the host always has a
-                // reachable door back to `Idle`. The whitelist at the top of
-                // this method already permits `Stop` while `fault_condition`
-                // is active.
+                // *unconditional* recovery: if any fault or emergency latch is
+                // active, clear it BEFORE running the normal stop, so the host
+                // always has a reachable door back to `Idle`. The whitelist at
+                // the top of this method already permits `Stop` while
+                // `fault_condition` is active.
                 if self.status.fault_condition || self.safety.is_emergency_active() {
                     self.clear_emergency_explicit();
                 }
@@ -1762,7 +1762,7 @@ impl RoasterControl {
     /// DIFF E2: values for READ channels 3/4, or `None` unless Artisan
     /// requested them with `CHAN;xx34` (both last digits non-zero).
     pub fn read_extra_channels(&self) -> Option<crate::output::artisan::ExtraChannels> {
-        let chan = self.status.chan_poll_rate_hz;
+        let chan = self.status.chan_request_code;
         if !(1000..=9999).contains(&chan)
             || chan.is_multiple_of(10)
             || (chan / 10).is_multiple_of(10)
@@ -1821,9 +1821,19 @@ impl RoasterControl {
     }
 
     fn handle_start_roast(&mut self, now: Instant) -> Result<(), RoasterError> {
+        // S2: START is not a recovery path. While a safety latch is armed the
+        // command is rejected so a serial client cannot re-energize without
+        // the operator first issuing `PID;OFF`. The whitelist above already
+        // rejects it; this guard is defense-in-depth for direct handler calls.
+        if self.status.fault_condition || self.safety.is_emergency_active() {
+            warn!("START rejected: fault condition active (recover with PID;OFF)");
+            return Err(RoasterError::InvalidState {
+                source: Some("fault_condition_active"),
+            });
+        }
         // Gate by *state*: a START during an actually-active roast
-        // (Heating/Stable) is "ignored"; every other state (Idle-with-PID,
-        // Idle-manual, Preheating, Error recovery) takes the full handoff.
+        // (Heating/Stable) is "ignored"; every other unlatched state
+        // (Idle-with-PID, Idle-manual, Preheating) takes the full handoff.
         // Otherwise `PID;SV` or `OT1` issued in Idle would swallow START, and
         // `profile_start_time` would stay unset, leaving the temporal
         // backstops (comms-idle, MAX_ROAST_TIME_SECS) and charge detection
@@ -1844,14 +1854,10 @@ impl RoasterControl {
             // A new roast start drops the cooldown latch — re-energizing
             // deliberately, so airflow follows the new roast.
             //
-            // START is the operator's deliberate act of re-energizing — clear
-            // any latched emergency/fault BEFORE the handoff so a STOP no
-            // longer bricks the next roast until the undocumented `OFF` token.
-            // Same rationale as `clear_emergency_explicit`'s doc: START is the
-            // sanctioned recovery in the documented manual flow.
-            if self.status.fault_condition || self.safety.is_emergency_active() {
-                self.clear_emergency_explicit();
-            }
+            // S2: START does NOT clear a safety latch. After a STOP/latch the
+            // operator must send `PID;OFF` first; only then does START begin a
+            // new roast. This keeps a serial client from bypassing the
+            // diagnosis of an over-temp or a stuck SSR.
             self.start_roast_handoff(false, now)?
         }
         Ok(())
@@ -1866,7 +1872,7 @@ impl RoasterControl {
     /// for any path that reaches the handler with the latch armed.
     fn handle_pid_on(&mut self, now: Instant) -> Result<(), RoasterError> {
         if self.status.fault_condition || self.safety.is_emergency_active() {
-            warn!("PID;ON rejected: fault condition active (use START/PREHEAT/PID;OFF to recover)");
+            warn!("PID;ON rejected: fault condition active (use PID;OFF to recover)");
             return Err(RoasterError::InvalidState {
                 source: Some("fault_condition_active"),
             });
@@ -2077,7 +2083,7 @@ impl RoasterControl {
             });
         }
 
-        info!("Artisan+ emergency stop - latched, heater off, fan 100% (recovery via StopRoast)");
+        info!("Artisan+ emergency stop - latched, heater off, fan 100% (recovery via PID;OFF)");
         Ok(())
     }
 
@@ -2138,13 +2144,15 @@ impl RoasterControl {
         Ok(())
     }
 
-    fn handle_chan(&mut self, rate: u16) -> Result<(), RoasterError> {
-        // Record the polling-rate request on the status so it is observable
-        // (the emitter keeps its own 1 Hz cadence for now).
-        self.status.chan_poll_rate_hz = rate;
-        let ack = crate::output::artisan::ArtisanFormatter::format_chan_ack(rate);
+    fn handle_chan(&mut self, code: u16) -> Result<(), RoasterError> {
+        // S10: `CHAN;<code>` is a compound request, not a pure poll rate.
+        // Store the raw code (the last two digits encode the CH3/CH4 mask
+        // consumed by `read_extra_channels`) and acknowledge it verbatim; the
+        // emitter keeps its own 1 Hz cadence regardless of the requested rate.
+        self.status.chan_request_code = code;
+        let ack = crate::output::artisan::ArtisanFormatter::format_chan_ack(code);
         self.send_text_response(ack.as_str());
-        debug!("Chan command received - sent ack for rate {}", rate);
+        debug!("Chan command received - sent ack for code {}", code);
         Ok(())
     }
 
@@ -2376,6 +2384,14 @@ impl RoasterControl {
     }
 
     fn handle_preheat(&mut self, target: f32) -> Result<(), RoasterError> {
+        // S2: PREHEAT is not a recovery path either. See `handle_start_roast`;
+        // `PID;OFF` is the only sanctioned un-latch command.
+        if self.status.fault_condition || self.safety.is_emergency_active() {
+            warn!("PREHEAT rejected: fault condition active (recover with PID;OFF)");
+            return Err(RoasterError::InvalidState {
+                source: Some("fault_condition_active"),
+            });
+        }
         // Gate by *state*: a PREHEAT during an actually-active roast
         // (Heating/Stable) is "ignored", mirroring `handle_start_roast`'s
         // START gate. Without the gate the state would degrade to
@@ -2383,8 +2399,8 @@ impl RoasterControl {
         // disarming the RoR guard (armed only in Heating/Stable — plus
         // Idle-with-PID), the MAX_ROAST_TIME / manual-session budgets
         // (Preheating-exempt) and charge detection, while the host sees a
-        // plain Ok. Latch recovery is unaffected: a latched device is in
-        // `Error`, which this gate does not block.
+        // plain Ok. A latched device is rejected earlier by the S2 guard, so
+        // only unlatched Heating/Stable states reach this gate.
         if matches!(self.state, RoasterState::Heating | RoasterState::Stable) {
             info!(
                 "Artisan+ PREHEAT ignored - roast already active (state={:?})",
@@ -2392,12 +2408,6 @@ impl RoasterControl {
             );
             self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
             return Ok(());
-        }
-        // PREHEAT is a deliberate re-energize action — clear any latched
-        // emergency/fault so the STOP → PREHEAT flow works (same rationale as
-        // the START recovery in `handle_start_roast`).
-        if self.status.fault_condition || self.safety.is_emergency_active() {
-            self.clear_emergency_explicit();
         }
         // Convert the incoming target from the host's display units to °C,
         // then validate against the same range as SetTargetTemp. Artisan in
@@ -2492,9 +2502,23 @@ impl RoasterControl {
     }
 
     fn handle_set_pid_cycle_time(&mut self, ms: u32) -> Result<(), RoasterError> {
-        self.dispatch.set_pid_cycle_time(ms);
-        self.status.pid_cycle_time_ms = ms;
-        info!("PID cycle time set to {}ms", ms);
+        // S9: defense-in-depth clamp. The parser already rejects `PID;CT`
+        // outside the accepted range, but any internal caller that bypasses it
+        // must not be able to freeze the throttle on `u32::MAX` (or hammer it
+        // at 0 ms). Clamp and report the value actually in effect.
+        let clamped = ms.clamp(
+            crate::config::constants::PID_CYCLE_TIME_MIN_MS,
+            crate::config::constants::PID_CYCLE_TIME_MAX_MS,
+        );
+        if clamped != ms {
+            warn!(
+                "PID cycle time {}ms out of range, clamped to {}ms",
+                ms, clamped
+            );
+        }
+        self.dispatch.set_pid_cycle_time(clamped);
+        self.status.pid_cycle_time_ms = clamped;
+        info!("PID cycle time set to {}ms", clamped);
         Ok(())
     }
 
@@ -2658,7 +2682,10 @@ impl RoasterControl {
         // `PID;CT;1000` must slow integration to the configured cadence.
         // Defensive floor of 10 ms guards against absurd inputs (PID;CT;0
         // would freeze the throttle at "due" and burn CPU).
-        let cycle_ms = self.status.pid_cycle_time_ms.max(10) as u64;
+        let cycle_ms = self
+            .status
+            .pid_cycle_time_ms
+            .max(crate::config::constants::PID_CYCLE_TIME_MIN_MS) as u64;
 
         // DIFF E3 + M-2 (audit 2026-10-06): RoR-follow advances on EVERY
         // control tick (≈0.32 s), not only on PID cycles. `RorFollower::step`

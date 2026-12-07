@@ -637,8 +637,8 @@ fn off_with_latched_emergency_rearms_ssr_hardware_status() {
 }
 
 #[test]
-fn start_with_latch_rearms_ssr_hardware_status() {
-    // START is a documented re-energizing recovery — it must also re-arm
+fn start_with_latch_is_rejected_and_pid_off_rearms_ssr_hardware_status() {
+    // S2: START no longer recovers a latch. `PID;OFF` does, and must re-arm
     // the SSR availability state machine.
     let heater = StubHeater::new();
     heater.set_status(SsrHardwareStatus::NotDetected);
@@ -648,11 +648,15 @@ fn start_with_latch_rearms_ssr_hardware_status() {
     assert!(ctrl.safety().is_emergency_active());
 
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
-    assert!(r.is_ok(), "START recovery must succeed: {:?}", r);
+    assert!(r.is_err(), "START must be rejected while latched: {:?}", r);
+    assert!(ctrl.safety().is_emergency_active());
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::Stop);
+    assert!(r.is_ok(), "PID;OFF recovery must succeed: {:?}", r);
     assert_eq!(
         ctrl.get_status().ssr_hardware_status,
         SsrHardwareStatus::Available,
-        "START recovery must re-arm the SSR availability"
+        "PID;OFF recovery must re-arm the SSR availability"
     );
 }
 
@@ -697,14 +701,18 @@ fn pid_on_without_latch_enables_pid_like_start() {
 }
 
 #[test]
-fn start_still_recovers_latched_roaster() {
-    // START keeps its documented deliberate-recovery semantics.
+fn start_does_not_recover_latched_roaster() {
+    // S2: START must not clear a safety latch; PID;OFF is the only recovery.
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
     assert!(ctrl.safety().is_emergency_active());
 
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
-    assert!(r.is_ok(), "START recovery must succeed: {:?}", r);
+    assert!(r.is_err(), "START must be rejected while latched: {:?}", r);
+    assert!(ctrl.safety().is_emergency_active());
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
     assert!(!ctrl.safety().is_emergency_active());
 }
 
@@ -713,7 +721,7 @@ fn start_still_recovers_latched_roaster() {
 #[test]
 fn pid_integrator_does_not_wind_up_across_latch_recovery() {
     // H1: regulate on target, hold an internal latch 60 s with BT sagging,
-    // then recover with START. The integrator must NOT jump by
+    // then recover with PID;OFF + START. The integrator must NOT jump by
     // error × latch-duration (≈ 600 °C·s) in the first post-recovery tick.
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
@@ -739,10 +747,12 @@ fn pid_integrator_does_not_wind_up_across_latch_recovery() {
         let _ = ctrl.update_control(t);
     }
 
-    // Recovery with START (== PID;ON semantics minus the latch clear —
-    // START clears deliberately as the sanctioned recovery).
+    // Recovery with PID;OFF (the only sanctioned un-latch), then START to
+    // re-arm the PID. The integrator must not jump across the latch hold.
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
-    assert!(r.is_ok(), "START recovery must succeed: {:?}", r);
+    assert!(r.is_ok(), "START after PID;OFF must succeed: {:?}", r);
     assert!(ctrl.get_status().pid_enabled);
 
     let t_rec = Instant::from_millis(t0.as_millis() + 2000 + 200 * 310 + 310);
@@ -1137,9 +1147,8 @@ fn preheat_drops_cooling_latch() {
 
     // Simulate a STOP having latched cooldown: set the latch directly via
     // the field-touchable path the production STOP uses. EmergencyStop arms
-    // the SAFETY latch (which PREHEAT must not clear). Use a plain STOP via
-    // the Artisan `Stop` handler so `cooling_active = true` and the safety
-    // latch stays cleared.
+    // the SAFETY latch. Use the Artisan `Stop` handler (`PID;OFF`) so
+    // `cooling_active = true` and the safety latch is cleared.
     let r = ctrl.process_artisan_command(ArtisanCommand::Stop);
     assert!(r.is_ok());
     // The field is private; assert through the observable effect: a
@@ -1267,12 +1276,12 @@ fn pid_channel_1_does_not_trigger_legacy_ror() {
     }
 }
 
-// ── START/PREHEAT recover from the STOP latch ─────────
+// ── START/PREHEAT require PID;OFF after the STOP latch ─────────
 
 #[test]
-fn start_after_stop_recovers_to_heating() {
-    // `STOP` (→ EmergencyStop) arms the emergency latch. START is the
-    // operator's deliberate re-energize: it must un-latch and start the roast.
+fn start_after_stop_requires_pid_off_recovery() {
+    // `STOP` (→ EmergencyStop) arms the emergency latch. S2: START must NOT
+    // clear it; only `PID;OFF` (→ ArtisanCommand::Stop) recovers.
     let mut ctrl = make_control();
     let r = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
     assert!(r.is_ok(), "STOP path must arm the latch");
@@ -1281,36 +1290,58 @@ fn start_after_stop_recovers_to_heating() {
     assert_eq!(ctrl.get_state(), RoasterState::Error);
 
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
-    assert!(r.is_ok(), "START after STOP must be accepted: {:?}", r);
-    assert_eq!(
-        ctrl.get_state(),
-        RoasterState::Heating,
-        "START after STOP must recover to a running roast"
-    );
     assert!(
-        !ctrl.safety().is_emergency_active(),
-        "P3: START must clear the emergency latch"
+        matches!(
+            r,
+            Err(RoasterError::InvalidState {
+                source: Some("fault_condition_active")
+            })
+        ),
+        "START must be rejected while latched: {:?}",
+        r
     );
-    assert!(
-        !ctrl.get_status().fault_condition,
-        "P3: START must clear fault_condition"
-    );
+    assert!(ctrl.safety().is_emergency_active());
+
+    // `PID;OFF` is the sanctioned recovery...
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    assert!(!ctrl.safety().is_emergency_active());
+    assert!(!ctrl.get_status().fault_condition);
+
+    // ...and START then begins a fresh roast.
+    let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert!(r.is_ok(), "START after PID;OFF must be accepted: {:?}", r);
+    assert_eq!(ctrl.get_state(), RoasterState::Heating);
     assert!(
         ctrl.profile_start_time.is_some(),
-        "P3: recovered roast must have a profile clock"
+        "recovered roast must have a profile clock"
     );
 }
 
 #[test]
-fn preheat_after_stop_recovers() {
-    // PREHEAT is likewise a deliberate re-energize and must recover from a
-    // latched STOP.
+fn preheat_after_stop_requires_pid_off_recovery() {
+    // S2: PREHEAT is likewise not a recovery path.
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
     assert!(ctrl.safety().is_emergency_active());
 
     let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
-    assert!(r.is_ok(), "PREHEAT after STOP must be accepted: {:?}", r);
+    assert!(
+        matches!(
+            r,
+            Err(RoasterError::InvalidState {
+                source: Some("fault_condition_active")
+            })
+        ),
+        "PREHEAT must be rejected while latched: {:?}",
+        r
+    );
+    assert!(ctrl.safety().is_emergency_active());
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(r.is_ok(), "PREHEAT after PID;OFF must be accepted: {:?}", r);
     assert_eq!(ctrl.get_state(), RoasterState::Preheating);
     assert!(!ctrl.safety().is_emergency_active());
     assert!(!ctrl.get_status().fault_condition);
@@ -1664,20 +1695,28 @@ fn preheat_from_idle_still_transitions_after_gate() {
 }
 
 #[test]
-fn preheat_from_error_state_still_recovers() {
-    // Latch recovery through PREHEAT must be preserved: a latched device is
-    // in `Error` (not Heating/Stable), so the gate must not block it.
+fn preheat_from_error_state_requires_pid_off() {
+    // S2: a latched device is in `Error`; PREHEAT must be rejected there and
+    // only work after the explicit `PID;OFF` recovery.
     let mut ctrl = make_control();
     let _ = ctrl.emergency_shutdown("test latch");
     assert_eq!(ctrl.get_state(), RoasterState::Error);
 
     let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(
+        r.is_err(),
+        "PREHEAT must be rejected while latched: {:?}",
+        r
+    );
+    assert_eq!(ctrl.get_state(), RoasterState::Error);
+    assert!(ctrl.safety().is_emergency_active());
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
     assert!(r.is_ok());
     assert_eq!(ctrl.get_state(), RoasterState::Preheating);
-    assert!(
-        !ctrl.safety().is_emergency_active(),
-        "PREHEAT must keep clearing the latch from Error"
-    );
+    assert!(!ctrl.safety().is_emergency_active());
 }
 
 // ── AUDIT 2026-09-25 (BUG 2): manual session during Preheating keeps the

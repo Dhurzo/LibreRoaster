@@ -33,8 +33,6 @@ use esp_hal::ledc::timer::{self, TimerIFace};
 #[cfg(target_arch = "riscv32")]
 use esp_hal::ledc::{LSGlobalClkSource, Ledc, LowSpeed};
 #[cfg(target_arch = "riscv32")]
-use esp_hal::peripherals::Peripherals;
-#[cfg(target_arch = "riscv32")]
 use esp_hal::time::Rate;
 #[cfg(target_arch = "riscv32")]
 use static_cell::StaticCell;

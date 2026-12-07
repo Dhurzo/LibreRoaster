@@ -480,8 +480,11 @@ impl SensorConversionHub {
         // Trigger both sensor conversions in parallel by starting both conversions
         // before any await, then wait once, then read both results.
         //
-        // This reduces sampling time from ~320-360ms (serial) to ~160-180ms (parallel)
-        // bringing control loop from ~2-3Hz to target 10Hz.
+        // Triggering both conversions before waiting reduces the sampling
+        // window versus a serial trigger/read/trigger/read sequence. The
+        // control loop still runs at ~3 Hz: the one-shot wait below
+        // (`MAX31856_CONVERSION_TIME_MS` = 210 ms) plus the 100 ms loop period
+        // dominates, so this is not a 10 Hz sensor path.
 
         // Trigger bean sensor conversion (one-shot) - fast SPI write, ~50us
         let bean_trigger_result = self.bean_sensor.trigger_conversion();

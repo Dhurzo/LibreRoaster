@@ -99,13 +99,12 @@ queue-processor tasks.
 
 Its responsibilities are:
 
-1. drain and process pending commands,
-2. update command latency metrics,
-3. run sensor acquisition,
-4. run control update logic,
-5. write actuator state,
-6. feed watchdogs,
-7. emit live telemetry and instrumentation.
+1. run sensor acquisition,
+2. drain and process pending commands (recording command latency),
+3. run control update logic,
+4. write actuator state,
+5. feed watchdogs,
+6. emit live telemetry and instrumentation.
 
 ### Output side
 

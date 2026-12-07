@@ -88,10 +88,10 @@ fn q1_usb_legacy_full_channel_drains_staged_ror_profile() {
     );
 }
 
-/// N2 through an EmergencyStop: a CHARGE marker sent while latched is kept,
-/// and the START recovery anchors the roast to it. Guard test: must stay green.
+/// N2 through an EmergencyStop: `PID;OFF` recovers, then a CHARGE marker sent
+/// before START anchors the recovered roast. Guard test: must stay green.
 #[test]
-fn guard_charge_while_latched_anchors_recovered_roast() {
+fn guard_charge_before_restart_anchors_recovered_roast() {
     let _g = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut c = RoasterControl::new(
         Box::new(StubHeater::new()),
@@ -101,14 +101,17 @@ fn guard_charge_while_latched_anchors_recovered_roast() {
     .expect("build");
     let t0 = Instant::now();
     let at = |ms: u64| t0 + Duration::from_millis(ms);
-    // Latch the device, then mark the charge while latched.
+    // Latch the device, recover with PID;OFF, then mark the charge.
     assert!(c
         .process_artisan_command_at(ArtisanCommand::EmergencyStop, at(0))
         .is_ok());
     assert!(c
-        .process_artisan_command_at(ArtisanCommand::Charge(None), at(100))
+        .process_artisan_command_at(ArtisanCommand::Stop, at(100))
         .is_ok());
-    // START recovers and starts the roast; the kept marker must anchor it.
+    assert!(c
+        .process_artisan_command_at(ArtisanCommand::Charge(None), at(150))
+        .is_ok());
+    // START starts the roast; the pending marker must anchor it.
     assert!(c
         .process_artisan_command_at(ArtisanCommand::StartRoast, at(200))
         .is_ok());

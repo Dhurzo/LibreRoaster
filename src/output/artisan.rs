@@ -600,7 +600,7 @@ mod tests {
 
     fn create_test_status() -> SystemStatus {
         SystemStatus {
-            chan_poll_rate_hz: 0, // Artisan CHAN polling-rate request
+            chan_request_code: 0, // Artisan CHAN request code (rate + channel mask)
             requested_filter: 0,  // Artisan FILT filter request
             state: RoasterState::Stable,
             bean_temp: 150.5,

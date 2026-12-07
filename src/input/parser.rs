@@ -514,11 +514,13 @@ fn parse_pid_subcommand(args: &str) -> Result<ArtisanCommand, ParseError> {
                 .trim()
                 .parse::<u32>()
                 .map_err(|_| ParseError::InvalidValue)?;
-            // Bound the cycle time to 10 ms..=60 s. An unbounded `cycle_ms`
-            // would stall `update_pid_control` on the last applied output
-            // (regulation dead); anything updating slower than once a minute
-            // has no regulatory value.
-            if !(10..=60_000).contains(&ms) {
+            // Bound the cycle time. An unbounded `cycle_ms` would stall
+            // `update_pid_control` on the last applied output (regulation
+            // dead); anything updating slower than once a minute has no
+            // regulatory value. The control-layer handler re-applies the same
+            // bounds for callers that bypass the parser.
+            use crate::config::constants::{PID_CYCLE_TIME_MAX_MS, PID_CYCLE_TIME_MIN_MS};
+            if !(PID_CYCLE_TIME_MIN_MS..=PID_CYCLE_TIME_MAX_MS).contains(&ms) {
                 return Err(ParseError::OutOfRange);
             }
             Ok(ArtisanCommand::SetPidCycleTime(ms))

@@ -39,10 +39,14 @@ LibreRoaster does not require a complex session-establishment phase. It is inten
 
 The firmware accepts the standard startup-oriented commands Artisan commonly emits.
 
-### `CHAN;<rate>`
+### `CHAN;<code>`
 
 - Purpose: channel-map acknowledgement for Artisan startup
-- Response: `#<rate>`
+- Response: `#<code>`
+- Semantics: the argument is **not** a plain polling rate. Its last two
+  digits are the CH3/CH4 mask Artisan requests (`CHAN;xx34` enables both extra
+  channels); the firmware records the raw code for observability but keeps
+  its own telemetry cadence.
 
 Example:
 
@@ -260,17 +264,16 @@ Increment or decrement heater output in 5% steps.
 Emergency stop path. Heater is cut and fan is forced to 100%.
 
 `STOP` arms the safety latch: while latched, only `READ`, `STATUS`, `STOP`,
-`EmergencyStop`, `START`, `PREHEAT`, `STREAM`, the handshake commands `CHAN`/`UNITS`/`FILT`, the
+`EmergencyStop`, `STREAM`, the handshake commands `CHAN`/`UNITS`/`FILT`, the
 markers `CHARGE`/`DROP`, `TUNE;STATUS`, `RORPROFILE;OFF`, and the read-only `SIM;STATUS` are accepted (other commands return
 `ERR handler_failed invalid_state:fault_condition_active`). `CHAN`/`UNITS`/`FILT` are
 admitted deliberately: they have no actuator side effects, and rejecting
 them would break Artisan reconnects (its ArduinoTC4 handshake fails on any
 non-`#` line and re-initialises forever). Recovery:
 
-1. `PID;OFF` — unconditional un-latch, returns to `Idle`; the cooldown latch still holds the fan
-   at 100 % until BT falls below 60 °C; or
-2. `START` / `PREHEAT` — treated as the operator's deliberate re-energize:
-   the latch is cleared and the new roast/preheat proceeds directly.
+`PID;OFF` — unconditional un-latch, returns to `Idle`; the cooldown latch still holds the fan
+at 100 % until BT falls below 60 °C. `START` and `PREHEAT` are rejected while the latch is
+armed: the operator must recover first, then start the next roast or preheat.
 
 > Note: a bare `OFF` token is **not** parsed by the firmware (only the
 > `PID;OFF` form is, in the PID subcommand parser). Earlier drafts of this
@@ -284,7 +287,7 @@ LibreRoaster accepts both Artisan-standard semicolon-delimited PID commands and 
 ### Supported forms
 
 - `PID;ON` (enables the firmware PID; begins a roast when none is active, but NEVER clears a
-  safety latch; recovery is `START`/`PREHEAT`/`PID;OFF`)
+  safety latch; recovery is `PID;OFF` only)
 - `PID;OFF`
 - `PID;SV;<temp>`
 - `PID;T;<kp>;<ki>;<kd>`
@@ -309,9 +312,9 @@ either command mid-roast neither re-anchors the roast clock nor degrades the
 state machine. Without this gate a mid-roast `PREHEAT` used to flip the state
 to `Preheating`, silently disarming the rate-of-rise guard, the
 maximum-roast-time budget and charge detection while the heater stayed
-energized. The latch-recovery semantics are unaffected: a latched device is
-in `Error`, so `PREHEAT` still clears the latch and starts a preheat from
-there.
+energized. A latched device is in `Error`: `START`/`PREHEAT` are rejected
+there and the operator must recover with `PID;OFF` before preheating or
+starting a new roast.
 
 Relatedly, a **manual** heat session (`OT1`/`UP` takeover) that begins while
 the state is `Preheating` is capped by `MAX_MANUAL_HEAT_SESSION_SECS`
@@ -331,7 +334,7 @@ firmware-PID preheat is exempt from the time budgets.
   with `ERR handler_failed invalid_state:profile_temp_out_of_range`
 - PID gains must parse as floats
 - semicolon PID gains reject negative values
-- PID cycle time accepts `10..=60000` ms (`PID;CT ≤ 60000`); values outside that range are rejected
+- PID cycle time accepts `10..=60000` ms (`PID;CT ≤ 60000`); values outside that range are rejected by the parser and clamped defensively in the control layer
 - PID channel accepts `1..=2` (channel 1 = ET, channel 2 = BT; the
   firmware has exactly two thermocouple channels, so `3`/`4` are rejected
   with `ERR out_of_range`)
@@ -516,7 +519,7 @@ READ
 
 Note that `PID;ON` and `PID;SV;...` are acknowledged **silently** — the
 firmware does not emit an acknowledgement for them. The commands that do
-produce acknowledgement lines are `CHAN` (`#<rate>`), `UNITS`/`FILT`/`STREAM`
+produce acknowledgement lines are `CHAN` (`#<code>`), `UNITS`/`FILT`/`STREAM`
 (`#OK`) and `REG` (`OK regression_started`). The wire transcript is:
 
 ```text

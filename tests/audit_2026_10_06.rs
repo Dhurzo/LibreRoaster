@@ -345,6 +345,7 @@ fn a7_preheat_drops_a_stale_charge_marker() {
     assert!(s.cmd(ArtisanCommand::EmergencyStop));
     assert!(s.cmd(ArtisanCommand::Charge(None))); // stray press while latched
     s.run(1.0, |_| 199.0, |_| 220.0);
+    assert!(s.cmd(ArtisanCommand::Stop)); // PID;OFF: only recovery
     assert!(s.cmd(ArtisanCommand::Preheat(180.0)));
     s.run(600.0, |_| 180.0, |_| 200.0);
     assert!(s.cmd(ArtisanCommand::PidOn));

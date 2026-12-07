@@ -128,8 +128,8 @@ To run the negative check automatically:
 ### Recover from a heat-sense latch
 
 1. Move the switch **RIGHT** first.
-2. Clear the latch with `PID;OFF`, `START`, or `PREHEAT`, or reset the
-   simulator.
+2. Clear the latch with `PID;OFF`, then `START` or `PREHEAT` if needed, or
+   reset the simulator.
 3. The internal safety trap emits `ERR safety_fault ...` once when it arms;
    the operator `STOP` path does not emit it.
 
@@ -151,9 +151,9 @@ by [`SIMULATION.md`](SIMULATION.md) §3.4.
 | Symptom | Cause and action |
 |---|---|
 | `Temperature out of expected range` at boot | Expected with BT 200 °C / ET 220 °C; the self-test window is −50…100 °C. Not a fault. Set the sliders to 25 °C for a cold-boot log. |
-| `SSR stuck-on` at boot or with the heater off | The switch is LEFT. Move it RIGHT, then recover with `PID;OFF`/`START`/`PREHEAT` or reset. |
+| `SSR stuck-on` at boot or with the heater off | The switch is LEFT. Move it RIGHT, then recover with `PID;OFF` (then `START`/`PREHEAT`) or reset. |
 | `Heat source not detected` after energizing | The switch stayed RIGHT for more than 1.5 s at observable duty. Move it LEFT within the window, or leave the interlock out with `FEATURES=embedded`. |
-| `ERR safety_fault Comms idle timeout` while the heater is on | No command arrived for 15 s (`COMMS_IDLE_TIMEOUT_MS`). Send `READ` or `STATUS` every 5–10 s, or keep Artisan connected (it polls `READ`). Recover with `PID;OFF` or resend `PREHEAT`/`START`. Full explanation: [`SIMULATION.md`](SIMULATION.md) §3.5. |
+| `ERR safety_fault Comms idle timeout` while the heater is on | No command arrived for 15 s (`COMMS_IDLE_TIMEOUT_MS`). Send `READ` or `STATUS` every 5–10 s, or keep Artisan connected (it polls `READ`). Recover with `PID;OFF`, then resend `PREHEAT`/`START`. Full explanation: [`SIMULATION.md`](SIMULATION.md) §3.5. |
 | `READ` still shows old values | The control loop updates once per tick (~310–330 ms), and the EMA filter smooths changes. Large slider steps can take several seconds to settle. |
 | No temperatures in F2 | Check the SPI wiring (CS GPIO4/3, SCK GPIO6, MOSI GPIO7, MISO GPIO5) and the serial monitor at 115200 on UART0. |
 
