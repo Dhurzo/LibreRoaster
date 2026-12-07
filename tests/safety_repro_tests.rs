@@ -165,8 +165,10 @@ fn s2_start_and_preheat_cannot_clear_a_latched_emergency() {
     assert!(ctrl.get_status().fault_condition);
 
     // Positive control: a NON-whitelisted heater command is rejected while
-    // the fault is latched.
-    let rejected = ctrl.process_artisan_command(ArtisanCommand::SetHeater(100));
+    // the fault is latched. All commands below run on the synthetic command
+    // clock (`t0`, CORE-0) so the re-energization assertion cannot depend on
+    // wall-clock scheduling (see the note at the end of the test).
+    let rejected = ctrl.process_artisan_command_at(ArtisanCommand::SetHeater(100), t0);
     assert!(
         rejected.is_err(),
         "OT1 must be rejected while fault_condition is active"
@@ -175,7 +177,7 @@ fn s2_start_and_preheat_cannot_clear_a_latched_emergency() {
     // START and PREHEAT are no longer recovery paths: both are rejected and
     // the latch stays armed.
     for command in [ArtisanCommand::StartRoast, ArtisanCommand::Preheat(180.0)] {
-        let result = ctrl.process_artisan_command(command);
+        let result = ctrl.process_artisan_command_at(command, t0);
         assert!(
             matches!(
                 result,
@@ -197,16 +199,23 @@ fn s2_start_and_preheat_cannot_clear_a_latched_emergency() {
     }
 
     // `PID;OFF` is the sanctioned recovery and the only way back to Idle.
-    ctrl.process_artisan_command(ArtisanCommand::Stop)
+    ctrl.process_artisan_command_at(ArtisanCommand::Stop, t0)
         .expect("PID;OFF must recover");
     assert!(!ctrl.safety().is_emergency_active());
     assert!(!ctrl.get_status().fault_condition);
     assert_eq!(ctrl.get_state(), RoasterState::Idle);
 
-    // Only now can the heater be re-energized.
-    ctrl.process_artisan_command(ArtisanCommand::SetHeater(100))
+    // Only now can the heater be re-energized. The control tick lands one
+    // full embedded interval (~330 ms) later on the same synthetic clock:
+    // the 50 %/s slew then ramps to ≈16.5 %, far above the SSR min-duty snap
+    // (`SSR_MIN_DUTY_TICKS`), so `ssr_output > 0` is deterministic. With the
+    // real clock this assertion was a wall-clock coin flip — the µs-scale gap
+    // between the recovery and the tick left the ramp inside the min-duty
+    // deadband (where `effective_percentage` publishes exactly 0.0) and the
+    // SSR cycle guard still busy, flipping the test with scheduler noise.
+    ctrl.process_artisan_command_at(ArtisanCommand::SetHeater(100), t0)
         .expect("re-energization accepted after PID;OFF");
-    let t1 = Instant::now();
+    let t1 = t0 + Duration::from_millis(330);
     tick(&mut ctrl, 150.0, 25.0, t1);
     assert!(
         ctrl.get_status().ssr_output > 0.0,
