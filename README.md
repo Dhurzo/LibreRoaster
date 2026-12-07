@@ -4,6 +4,15 @@
   <img src="assets/logo.svg" alt="LibreRoaster logo" width="400">
 </p>
 
+<p align="center">
+  <a href="https://github.com/Dhurzo/LibreRoaster/actions/workflows/ci.yml">
+    <img src="https://github.com/Dhurzo/LibreRoaster/actions/workflows/ci.yml/badge.svg?branch=develop" alt="CI">
+  </a>
+  <a href="https://codecov.io/gh/Dhurzo/LibreRoaster">
+    <img src="https://codecov.io/gh/Dhurzo/LibreRoaster/graph/badge.svg" alt="Code Coverage">
+  </a>
+</p>
+
 **Open-source coffee-roaster firmware for the ESP32-C3, written in Rust.**
 
 LibreRoaster exposes a TC4-compatible serial interface so [Artisan](https://artisan-scope.org/)
