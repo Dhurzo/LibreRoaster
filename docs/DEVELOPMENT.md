@@ -1,6 +1,6 @@
 # LibreRoaster Development Guide
 
-**Last updated:** 2026-10-26
+**Last updated:** 2026-12-07
 
 This guide explains how to build, flash, test, and verify LibreRoaster without losing sight of the project’s two-runtime architecture: a real embedded firmware target and a host-side verification target.
 
@@ -19,11 +19,55 @@ Most documentation drift in this repository has come from treating those workflo
 
 ### Rust
 
-The project targets Rust **1.88**.
+The project targets Rust **1.95.0** as its MSRV. `esp-hal 1.2.1` and the
+`esp-rtos 0.4` stack require rustc **1.95.0 or newer**; the previous `1.88`
+declaration was stale metadata and prevented a clean build.
+
+The repository pins the exact toolchain in [`rust-toolchain.toml`](../rust-toolchain.toml)
+(`channel = "1.95.0"`, `rust-src`, `clippy`, `rustfmt`, and the RISC-V target).
+With a current rustup (>= 1.23, which supports `rust-toolchain.toml`), simply
+entering the repository directory is enough:
+
+```bash
+# Installs/uses the pinned channel, components and target automatically.
+rustup show
+rustc --version   # must report 1.95.0
+```
+
+If your rustup is older, update it first with `rustup self update`, or install
+the channel manually:
+
+```bash
+rustup toolchain install 1.95.0 \
+  --component rust-src \
+  --component clippy \
+  --component rustfmt \
+  --target riscv32imc-unknown-none-elf
+```
+
+### Reproducible builds
+
+Use the committed `Cargo.lock` and pass `--locked` to every Cargo build, check,
+test and clippy invocation. This prevents a dependency update from silently
+changing the toolchain requirement or the firmware binary:
+
+```bash
+cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --lib --tests
+```
+
+CI pins the same toolchain (`dtolnay/rust-toolchain@1.95.0`) and runs with
+`--locked`. When bumping the toolchain, update these files together:
+
+- `rust-toolchain.toml`
+- `Cargo.toml` (`rust-version`)
+- `docs/DEVELOPMENT.md`
+- `.github/workflows/ci.yml`, `release.yml` and `simulation.yml`
 
 ### Target
 
-Add the embedded target:
+The RISC-V target is already declared in `rust-toolchain.toml`. If you installed
+the toolchain manually, add it explicitly:
 
 ```bash
 rustup target add riscv32imc-unknown-none-elf
@@ -31,10 +75,10 @@ rustup target add riscv32imc-unknown-none-elf
 
 ### Flash tooling
 
-Install `espflash` for device programming:
+Install the same `espflash` version used by CI for device programming:
 
 ```bash
-cargo install espflash
+cargo install espflash --locked --version 4.3.0
 ```
 
 ## 3. Cargo feature model
@@ -57,12 +101,13 @@ LibreRoaster uses Cargo features to separate embedded behavior from host-only he
 
 | Variant | Command |
 |---------|---------|
-| Race check | `cargo test --target x86_64-unknown-linux-gnu --features test --lib --tests --no-fail-fast -- --test-threads=1` |
-| Code coverage | `cargo llvm-cov --target x86_64-unknown-linux-gnu --features "test,regression,simulated-sensors" --no-fail-fast --lcov --output-path target/coverage/lcov.info` (CI; `scripts/run-coverage.sh` still uses only `--features test`, so the conversion math and the L3 simulated pipeline show uncovered there) |
-| Embedded build | `cargo build --release --target riscv32imc-unknown-none-elf --features embedded` (plus `embedded,heat-sense`, `embedded,regression`, `embedded,instrumentation`, `embedded,simulated-sensors`, `embedded,simulated-plant`, `--examples`, and the F3/F4/F5 simulation profiles, mirroring CI) |
+| Race check | `cargo test --locked --target x86_64-unknown-linux-gnu --features test --lib --tests --no-fail-fast -- --test-threads=1` |
+| Code coverage | `cargo llvm-cov --locked --target x86_64-unknown-linux-gnu --features "test,regression,simulated-sensors" --no-fail-fast --lcov --output-path target/coverage/lcov.info` (CI; `scripts/run-coverage.sh` still uses only `--features test`, so the conversion math and the L3 simulated pipeline show uncovered there) |
+| Embedded build | `cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded` (plus `embedded,heat-sense`, `embedded,regression`, `embedded,instrumentation`, `embedded,simulated-sensors`, `embedded,simulated-plant`, `--examples`, and the F3/F4/F5 simulation profiles, mirroring CI) |
 
-CI runs 8 jobs (fmt, clippy, embedded-clippy, test, regression, coverage, embedded-build,
-simulation-profiles). `simulation-profiles` builds F3, F4, and F5 and rejects incompatible feature
+CI runs 9 jobs (fmt, clippy, embedded-clippy, test, regression, coverage, embedded-build,
+future-stable, simulation-profiles). The `future-stable` job is non-blocking: it probes the
+current `stable` toolchain without changing the pinned release toolchain. `simulation-profiles` builds F3, F4, and F5 and rejects incompatible feature
 combinations without a Wokwi token; the weekly `Simulation` workflow (Mondays 06:00 UTC) runs the full Wokwi
 manifest when `WOKWI_CLI_TOKEN` is configured. The recorded counts and dates for each battery are in the
 verification snapshot at the end of §6.
@@ -80,7 +125,7 @@ For x86_64 integration-style verification, use the explicit target and feature s
 ### Embedded firmware build
 
 ```bash
-cargo build --release --target riscv32imc-unknown-none-elf --features embedded
+cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded
 ```
 
 Use this when you want the real device artifact.
@@ -88,7 +133,7 @@ Use this when you want the real device artifact.
 ### Host library build
 
 ```bash
-cargo check --target x86_64-unknown-linux-gnu --features test
+cargo check --locked --target x86_64-unknown-linux-gnu --features test
 ```
 
 Use this when validating test-oriented host code paths.
@@ -120,7 +165,7 @@ Port names vary by platform, but the configuration model is the same.
 ### Fast library tests
 
 ```bash
-cargo test --lib --target x86_64-unknown-linux-gnu --features test
+cargo test --locked --lib --target x86_64-unknown-linux-gnu --features test
 ```
 
 > The `--features test` is **required**: without it, host tests fail at link time (`undefined symbol: _embassy_time_now`) because the host Embassy time driver only exists behind the `test` feature.
@@ -130,7 +175,7 @@ This is useful for quick inner-loop development, but it does not cover the full 
 ### Host integration baseline
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --features test
+cargo test --locked --target x86_64-unknown-linux-gnu --features test
 ```
 
 This is the correct default verification command when documentation or behavior changes touch protocol, control, or task orchestration. See the verification snapshot at the end of this section before quoting counts.
@@ -140,7 +185,7 @@ This is the correct default verification command when documentation or behavior 
 The strongest numeric tests (`tests/sensor_conversion.rs` — 19-bit two's-complement LSB math, fixture→fault mapping) are gated behind the `regression` feature, so they are NOT part of the default `--features test` run. Run them explicitly:
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --features test --features regression --test sensor_conversion --no-fail-fast
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --features regression --test sensor_conversion --no-fail-fast
 ```
 
 ### Simulated-sensors pipeline (L3)
@@ -148,7 +193,7 @@ cargo test --target x86_64-unknown-linux-gnu --features test --features regressi
 Real control-loop ticks over the synthetic `simulated-sensors` temperature curves (wall clock), including the full pipeline test `control_loop_tick_simulated_sensors_full_pipeline`:
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --features test --features simulated-sensors --lib control_loop_tick_simulated
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --features simulated-sensors --lib control_loop_tick_simulated
 ```
 
 ### Pinout simulation without hardware (Wokwi)
@@ -178,8 +223,8 @@ The runner builds each feature set once, verifies `sim/wokwi/build-meta.json`, a
 Golden-transcript replay pins the wire contract against real Artisan session bytes; the soak stress-tests the full pipeline with a random command stream:
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --features test --test artisan_transcript_replay
-cargo test --target x86_64-unknown-linux-gnu --features test --test pipeline_soak
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --test artisan_transcript_replay
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --test pipeline_soak
 ```
 
 Run these whenever a change touches the parser, formatters, transport tasks, or command handlers.
@@ -187,7 +232,7 @@ Run these whenever a change touches the parser, formatters, transport tasks, or 
 ### Concurrency instrumentation run
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --features "test,async-lock-depth-metrics" --test concurrent_sensor_test
+cargo test --locked --target x86_64-unknown-linux-gnu --features "test,async-lock-depth-metrics" --test concurrent_sensor_test
 ```
 
 Use this when you need evidence about async lock depth and sensor-read concurrency behavior.
@@ -195,9 +240,9 @@ Use this when you need evidence about async lock depth and sensor-read concurren
 ### Targeted integration examples
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --features test --test artisan_integration_test
-cargo test --target x86_64-unknown-linux-gnu --features test --test command_multiplexer_concurrency
-cargo test --target x86_64-unknown-linux-gnu --features test --test mock_uart_integration
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --test artisan_integration_test
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --test command_multiplexer_concurrency
+cargo test --locked --target x86_64-unknown-linux-gnu --features test --test mock_uart_integration
 ```
 
 ### Verification snapshot (last recorded)

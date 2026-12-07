@@ -54,7 +54,7 @@ if ! command -v "$ESP_EMU" >/dev/null 2>&1 && [ ! -x "$ESP_EMU" ]; then
 fi
 
 echo -e "${YELLOW}==> Building firmware (${FEATURES})${NC}"
-cargo build --release --target "$TARGET" --features "$FEATURES"
+cargo build --release --locked --target "$TARGET" --features "$FEATURES"
 
 mkdir -p "$OUT_DIR"
 

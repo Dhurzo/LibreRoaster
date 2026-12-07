@@ -1,7 +1,7 @@
 [package]
 edition      = "2021"
 name         = "libreroaster"
-rust-version = "1.88"
+rust-version = "1.95"
 version      = "0.0.1-alpha"
 description  = "OpenSource Coffee Bean Roaster compatible with Artisan+"
 authors      = ["Juan Ángel López"]

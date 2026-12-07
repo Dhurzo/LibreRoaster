@@ -21,13 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rust-src
           targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@v2
       - name: Build firmware
-        run: cargo build --release --target riscv32imc-unknown-none-elf --features embedded
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded
       - name: List build output
         run: ls -la target/riscv32imc-unknown-none-elf/release/libreroaster
       - name: Upload firmware artifact

@@ -28,10 +28,10 @@ for test in $tests; do
       # file); without it they compile to 0 tests and the pipe goes
       # silently green. `--target` matches quality-baseline.sh so the
       # host Embassy time driver is linked.
-      CMD="cargo test --test $test --features test,regression --target x86_64-unknown-linux-gnu"
+      CMD="cargo test --locked --test $test --features test,regression --target x86_64-unknown-linux-gnu"
       ;;
     *)
-      CMD="cargo test --test $test --features test --target x86_64-unknown-linux-gnu"
+      CMD="cargo test --locked --test $test --features test --target x86_64-unknown-linux-gnu"
       ;;
   esac
   log_test "$test" sh -c "$CMD"

@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-COV="cargo llvm-cov --target x86_64-unknown-linux-gnu --features test --no-fail-fast"
+COV="cargo llvm-cov --locked --target x86_64-unknown-linux-gnu --features test --no-fail-fast"
 
 case "${1:-}" in
   --ci)

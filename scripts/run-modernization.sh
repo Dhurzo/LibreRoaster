@@ -25,7 +25,7 @@ dump_step quality_baseline scripts/quality-baseline.sh
 
 dump_step fix cargo fix --allow-dirty --allow-staged
 
-dump_step clippy cargo clippy --all-targets --features "$CLIPPY_FEATURES" -- -D warnings -D clippy::pedantic
+dump_step clippy cargo clippy --locked --all-targets --features "$CLIPPY_FEATURES" -- -D warnings -D clippy::pedantic
 
 SUMMARY_FILE="$LOG_DIR/summary.txt"
 {
