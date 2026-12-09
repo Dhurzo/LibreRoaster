@@ -124,6 +124,9 @@ formatter to hardware drivers.
 Typical values are below 1000 µs for short commands and a few milliseconds under load. A sustained
 rise or a growing peak is a signal to inspect blocking work, channel pressure, or peripheral
 contention. Treat the thresholds as operational hints, not protocol guarantees.
+`tests/command_latency_p99.rs` pins the host-side command path against that envelope as a
+regression canary: p99 < 1 ms on the `READ` polling path and p99 < 5 ms / max < 100 ms on a mixed
+command cycle (P2-8).
 
 ---
 
