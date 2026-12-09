@@ -123,7 +123,7 @@ impl ThermalPlant {
     /// Instantly drop bean true temp (e.g. cold charge). `drop_c` >0.
     /// ET / drum dip is smaller (cold mass mostly hits BT probe).
     pub fn inject_charge(&mut self, bean_drop_c: f32) {
-        let drop = bean_drop_c.clamp(0.0, 120.0);
+        let drop = bean_drop_c.clamp(0.0, 300.0);
         self.bean_true = (self.bean_true - drop).max(-20.0);
         // ET sees ~25% of BT dip (exhaust still hot, drum recovers)
         let et_drop = drop * 0.25;
@@ -375,12 +375,28 @@ mod tests {
     }
 
     #[test]
+    fn inject_charge_honors_documented_300c_limit() {
+        let cfg = ThermalPlantConfig::default();
+        let mut p = ThermalPlant::new_with_initial(cfg, 250.0, 250.0);
+        let (bt_before, et_before) = p.true_temps();
+        p.inject_charge(300.0);
+        let (bt_after, et_after) = p.true_temps();
+        assert!(
+            bt_after < bt_before - 200.0,
+            "300°C charge must not be truncated to 120°C: before {bt_before} after {bt_after}"
+        );
+        assert!(
+            et_after < et_before,
+            "ET should also dip on charge: before {et_before} after {et_after}"
+        );
+    }
+
+    #[test]
     fn moisture_plateau_slows_ror() {
         let cfg = ThermalPlantConfig::default();
         let mut p = ThermalPlant::new(cfg);
         // Heat until bean enters moisture window ~110°C true
         let dt = 0.31;
-        let mut prev = p.true_temps().0;
         let mut ror_outside = 0.0f32;
         let mut ror_inside = 0.0f32;
         for _ in 0..300 {
@@ -395,8 +411,6 @@ mod tests {
                 ror_inside = ror;
                 break;
             }
-            prev = after;
-            let _ = prev;
         }
         assert!(
             ror_inside < ror_outside,
@@ -406,10 +420,12 @@ mod tests {
 
     #[test]
     fn crack_boost_adds_ror() {
-        let mut cfg = ThermalPlantConfig::default();
-        // Disable moisture to isolate crack: set plateau outside
-        cfg.moisture_start_c = 300.0;
-        cfg.moisture_end_c = 310.0;
+        let cfg = ThermalPlantConfig {
+            // Disable moisture to isolate crack: set plateau outside.
+            moisture_start_c: 300.0,
+            moisture_end_c: 310.0,
+            ..ThermalPlantConfig::default()
+        };
         let mut p = ThermalPlant::new(cfg);
         // Drive to ~190 then measure before/within crack
         let dt = 0.31;

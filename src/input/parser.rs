@@ -5,7 +5,10 @@
 //! normalisation, value range/clamping, and FIFO staging of PROFILE/FANPROFILE
 //! payloads via interrupt-safe statics for the control loop to consume.
 
-use crate::config::{ArtisanCommand, FanProfile, ProfileSetpoint, RoastProfile};
+use crate::config::{
+    ArtisanCommand, FanProfile, ProfileSetpoint, RoastProfile, RorPoint, RorProfile, SimCommand,
+    TuneCommand,
+};
 use core::cell::RefCell;
 use critical_section::Mutex;
 
@@ -147,7 +150,9 @@ pub fn parse_artisan_command(command: &str) -> Result<ArtisanCommand, ParseError
                 }
                 "PROFILE" => Some(parse_profile_args(args.trim())),
                 "FANPROFILE" => Some(parse_fan_profile_args(args.trim())),
+                "RORPROFILE" => Some(parse_ror_profile_args(args.trim())),
                 "PID" => Some(parse_pid_subcommand(args.trim())),
+                "SIM" => Some(parse_sim_args(args.trim())),
                 "STREAM" => Some(match args.trim().to_ascii_uppercase().as_str() {
                     "ON" => Ok(ArtisanCommand::SetStreaming(true)),
                     "OFF" => Ok(ArtisanCommand::SetStreaming(false)),
@@ -280,7 +285,7 @@ pub fn parse_artisan_command(command: &str) -> Result<ArtisanCommand, ParseError
     } else if cmd.eq_ignore_ascii_case("#DUMP") && parts.len() == 1 {
         Ok(ArtisanCommand::DumpLog)
     } else if cmd.eq_ignore_ascii_case("PID,ON") {
-        Ok(ArtisanCommand::StartRoast)
+        Ok(ArtisanCommand::PidOn)
     } else if cmd.eq_ignore_ascii_case("PID,OFF") {
         Ok(ArtisanCommand::Stop)
     } else if cmd.to_ascii_uppercase().starts_with("PID,SV,") {
@@ -310,6 +315,46 @@ pub fn parse_artisan_command(command: &str) -> Result<ArtisanCommand, ParseError
         } else {
             Err(ParseError::InvalidValue)
         }
+    } else if cmd.eq_ignore_ascii_case("CHARGE") {
+        // DIFF E1: `CHARGE` or `CHARGE;<grams>` (Artisan `{WEIGHTin}`
+        // substitution: grams, decimals rounded (P-2), 0 = no weight entered).
+        match parts.len() {
+            1 => Ok(ArtisanCommand::Charge(None)),
+            2 => {
+                // P-2 (audit 2026-10-06): accept a decimal weight ("250.0"),
+                // rounded to whole grams; negative, non-numeric or > 65535 g
+                // is still an error.
+                let grams = parts[1]
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|_| ParseError::InvalidValue)?;
+                if !grams.is_finite() || grams < 0.0 || grams > u16::MAX as f32 {
+                    return Err(ParseError::InvalidValue);
+                }
+                let grams = (grams + 0.5) as u32;
+                let grams = u16::try_from(grams).map_err(|_| ParseError::InvalidValue)?;
+                Ok(ArtisanCommand::Charge((grams > 0).then_some(grams)))
+            }
+            _ => Err(ParseError::InvalidValue),
+        }
+    } else if cmd.eq_ignore_ascii_case("DROP") && parts.len() == 1 {
+        Ok(ArtisanCommand::Drop)
+    } else if cmd.eq_ignore_ascii_case("TUNE") {
+        // DIFF E4: `TUNE;<step%>` | `TUNE;ABORT` | `TUNE;UNLOCK` | `TUNE;STATUS`.
+        if parts.len() != 2 {
+            return Err(ParseError::InvalidValue);
+        }
+        let arg = parts[1].trim();
+        if arg.eq_ignore_ascii_case("ABORT") {
+            Ok(ArtisanCommand::Tune(TuneCommand::Abort))
+        } else if arg.eq_ignore_ascii_case("UNLOCK") {
+            Ok(ArtisanCommand::Tune(TuneCommand::Unlock))
+        } else if arg.eq_ignore_ascii_case("STATUS") {
+            Ok(ArtisanCommand::Tune(TuneCommand::Status))
+        } else {
+            let step = parse_percentage(arg)?;
+            Ok(ArtisanCommand::Tune(TuneCommand::Start(step)))
+        }
     } else if cmd.eq_ignore_ascii_case("SETTARGET") {
         if parts.len() == 2 {
             let target = parse_float(parts[1])?;
@@ -325,6 +370,60 @@ pub fn parse_artisan_command(command: &str) -> Result<ArtisanCommand, ParseError
     } else {
         Err(ParseError::UnknownCommand)
     }
+}
+
+/// Parse the payload of `SIM;<subcommand>`. The caller has already folded `;`
+/// and `,` into spaces, so split on whitespace only.
+fn parse_sim_args(args: &str) -> Result<ArtisanCommand, ParseError> {
+    let parts: heapless::Vec<&str, 4> = args.split_whitespace().take(4).collect();
+    let Some((head, rest)) = parts.split_first() else {
+        return Err(ParseError::InvalidValue);
+    };
+
+    let command = match head.to_ascii_uppercase().as_str() {
+        "STATUS" if rest.is_empty() => SimCommand::Status,
+        "RESET" if rest.is_empty() => SimCommand::Reset,
+        "FAULT" if rest.len() == 2 => SimCommand::Fault {
+            bean: parse_fault_mask(rest[0])?,
+            env: parse_fault_mask(rest[1])?,
+        },
+        "CHARGE" if rest.len() == 1 => {
+            let drop_c = parse_float(rest[0])?;
+            if !(0.0..=300.0).contains(&drop_c) {
+                return Err(ParseError::OutOfRange);
+            }
+            SimCommand::Charge(drop_c)
+        }
+        "TEMP" if rest.len() == 1 && rest[0].eq_ignore_ascii_case("OFF") => SimCommand::ClearTemp,
+        "TEMP" if rest.len() == 2 => {
+            let bean = parse_float(rest[0])?;
+            let env = parse_float(rest[1])?;
+            if !(0.0..=600.0).contains(&bean) || !(0.0..=600.0).contains(&env) {
+                return Err(ParseError::OutOfRange);
+            }
+            SimCommand::Temp { bean, env }
+        }
+        "FREEZE" if rest.len() == 1 => match rest[0].to_ascii_uppercase().as_str() {
+            "ON" | "1" => SimCommand::Freeze(true),
+            "OFF" | "0" => SimCommand::Freeze(false),
+            _ => return Err(ParseError::InvalidValue),
+        },
+        _ => return Err(ParseError::InvalidValue),
+    };
+
+    Ok(ArtisanCommand::Sim(command))
+}
+
+fn parse_fault_mask(value: &str) -> Result<u8, ParseError> {
+    let parsed = if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u8::from_str_radix(hex, 16).map_err(|_| ParseError::InvalidValue)?
+    } else {
+        value.parse::<u8>().map_err(|_| ParseError::InvalidValue)?
+    };
+    Ok(parsed)
 }
 
 fn parse_pid_subcommand(args: &str) -> Result<ArtisanCommand, ParseError> {
@@ -345,7 +444,7 @@ fn parse_pid_subcommand(args: &str) -> Result<ArtisanCommand, ParseError> {
     }
 
     match parts[0].trim().to_ascii_uppercase().as_str() {
-        "ON" => Ok(ArtisanCommand::StartRoast),
+        "ON" => Ok(ArtisanCommand::PidOn),
         "OFF" => Ok(ArtisanCommand::Stop),
         "SV" => {
             // Require exact arity — trailing junk (`PID;SV;250;junk`) is rejected.
@@ -415,11 +514,13 @@ fn parse_pid_subcommand(args: &str) -> Result<ArtisanCommand, ParseError> {
                 .trim()
                 .parse::<u32>()
                 .map_err(|_| ParseError::InvalidValue)?;
-            // Bound the cycle time to 10 ms..=60 s. An unbounded `cycle_ms`
-            // would stall `update_pid_control` on the last applied output
-            // (regulation dead); anything updating slower than once a minute
-            // has no regulatory value.
-            if !(10..=60_000).contains(&ms) {
+            // Bound the cycle time. An unbounded `cycle_ms` would stall
+            // `update_pid_control` on the last applied output (regulation
+            // dead); anything updating slower than once a minute has no
+            // regulatory value. The control-layer handler re-applies the same
+            // bounds for callers that bypass the parser.
+            use crate::config::constants::{PID_CYCLE_TIME_MAX_MS, PID_CYCLE_TIME_MIN_MS};
+            if !(PID_CYCLE_TIME_MIN_MS..=PID_CYCLE_TIME_MAX_MS).contains(&ms) {
                 return Err(ParseError::OutOfRange);
             }
             Ok(ArtisanCommand::SetPidCycleTime(ms))
@@ -448,16 +549,28 @@ fn parse_pid_subcommand(args: &str) -> Result<ArtisanCommand, ParseError> {
     }
 }
 
+/// Parse a heater/fan percentage (`OT1`/`IO3`/`DCFAN`).
+///
+/// Accepts decimals and rounds to the nearest integer (0.5 rounds up), like
+/// `parse_ot2_value` (S5): `OT1;45.5` → 46. Error mapping is preserved:
+/// negative or non-numeric input → `InvalidValue`, values above 100 →
+/// `OutOfRange` (still rejected, not clamped — unlike `OT2`).
 fn parse_percentage(value_str: &str) -> Result<u8, ParseError> {
     let value = value_str
-        .parse::<u8>()
+        .parse::<f32>()
         .map_err(|_| ParseError::InvalidValue)?;
 
-    if value <= 100 {
-        Ok(value)
-    } else {
-        Err(ParseError::OutOfRange)
+    // Non-finite input is rejected outright — casting `NaN`/`Inf` to int
+    // would silently saturate instead of reporting the bad value.
+    if !value.is_finite() || value < 0.0 {
+        return Err(ParseError::InvalidValue);
     }
+
+    if value > 100.0 {
+        return Err(ParseError::OutOfRange);
+    }
+
+    Ok((value + 0.5) as u8)
 }
 
 fn parse_float(value_str: &str) -> Result<f32, ParseError> {
@@ -590,6 +703,72 @@ fn parse_fan_profile_args(args: &str) -> Result<ArtisanCommand, ParseError> {
     Ok(ArtisanCommand::SetFanProfile)
 }
 
+/// Parse `RORPROFILE;t,ror;t,ror;...` (DIFF E3) or `RORPROFILE;OFF`.
+///
+/// `t` = seconds since the charge (u32), `ror` = rate of rise in the host's
+/// display units per minute. Range checks happen in the handler after the
+/// °F→°C conversion; only non-finite values are rejected here.
+fn parse_ror_profile_args(args: &str) -> Result<ArtisanCommand, ParseError> {
+    if args.eq_ignore_ascii_case("OFF") {
+        return Ok(ArtisanCommand::ClearRorProfile);
+    }
+    let mut profile = RorProfile::new();
+    for segment in args.split([';', ' ']) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let mut parts = segment.splitn(2, ',');
+        let time_secs: u32 = parts
+            .next()
+            .ok_or(ParseError::InvalidValue)?
+            .trim()
+            .parse()
+            .map_err(|_| ParseError::InvalidValue)?;
+        let ror_c_per_min: f32 = parts
+            .next()
+            .ok_or(ParseError::InvalidValue)?
+            .trim()
+            .parse()
+            .map_err(|_| ParseError::InvalidValue)?;
+        if !ror_c_per_min.is_finite() {
+            return Err(ParseError::InvalidValue);
+        }
+        profile
+            .points
+            .push(RorPoint {
+                time_secs,
+                ror_c_per_min,
+            })
+            .map_err(|_| ParseError::OutOfRange)?;
+    }
+    if profile.points.is_empty() {
+        return Err(ParseError::EmptyCommand);
+    }
+    ror_profile_store(profile);
+    Ok(ArtisanCommand::SetRorProfile)
+}
+
+/// FIFO for RORPROFILE payloads (DIFF E3), same discipline as `PARSED_PROFILE`.
+static PARSED_ROR_PROFILE: Mutex<RefCell<heapless::Deque<RorProfile, 4>>> =
+    Mutex::new(RefCell::new(heapless::Deque::new()));
+
+/// Stage a parsed RORPROFILE for the control loop.
+pub fn ror_profile_store(profile: RorProfile) {
+    critical_section::with(|cs| {
+        let mut slot = PARSED_ROR_PROFILE.borrow(cs).borrow_mut();
+        if slot.len() >= 4 {
+            let _ = slot.pop_front();
+        }
+        let _ = slot.push_back(profile);
+    });
+}
+
+/// Remove and return the oldest staged RORPROFILE, if any.
+pub fn ror_profile_take() -> Option<RorProfile> {
+    critical_section::with(|cs| PARSED_ROR_PROFILE.borrow(cs).borrow_mut().pop_front())
+}
+
 /// FIFO queue for FANPROFILE: a burst of two FANPROFILE lines must not
 /// overwrite the first before the control loop drains it (same rationale
 /// as `PARSED_PROFILE`).
@@ -608,6 +787,59 @@ pub fn fan_profile_store(profile: FanProfile) {
 /// Remove and return the oldest staged FANPROFILE, if any.
 pub fn fan_profile_take() -> Option<FanProfile> {
     critical_section::with(|cs| PARSED_FAN_PROFILE.borrow(cs).borrow_mut().pop_front())
+}
+
+/// Drop the NEWEST staged payload of the matching kind, if `command` is a
+/// staged-payload command (PROFILE / FANPROFILE / RORPROFILE).
+///
+/// BUG-2c-1 (audit 2026-10-04): a dropped PROFILE/FANPROFILE/RORPROFILE
+/// must take its staged payload with it — the parser stages at parse time,
+/// so dropping the command without draining would leave an orphaned FIFO
+/// entry that the NEXT session's roast silently applies. The dropped
+/// command is the one just parsed, so its payload is the newest entry of
+/// the matching FIFO; `pop_back` removes exactly it.
+///
+/// BUG-2c-2 (audit 2026-10-16): draining only the newest entry is what
+/// keeps an EARLIER accepted command's payload intact — a wipe-all would
+/// silently discard a profile the host already saw accepted and the control
+/// loop has not consumed yet. Called from the transport channel-full drop
+/// paths.
+pub fn discard_newest_staged_profile(command: &ArtisanCommand) {
+    critical_section::with(|cs| match command {
+        ArtisanCommand::SetProfile => {
+            let _ = PARSED_PROFILE.borrow(cs).borrow_mut().pop_back();
+        }
+        ArtisanCommand::SetFanProfile => {
+            let _ = PARSED_FAN_PROFILE.borrow(cs).borrow_mut().pop_back();
+        }
+        ArtisanCommand::SetRorProfile => {
+            let _ = PARSED_ROR_PROFILE.borrow(cs).borrow_mut().pop_back();
+        }
+        _ => {}
+    });
+}
+
+/// Drop the OLDEST staged payload of the matching kind, if `command` is a
+/// staged-payload command (PROFILE / FANPROFILE / RORPROFILE).
+///
+/// BUG-2c-2 (audit 2026-10-16): a REFUSED profile command (e.g. the safety
+/// latch gate in `process_artisan_command`) must drain only its own payload.
+/// Commands are processed in order, so the front entry of the matching FIFO
+/// belongs to the command being refused; a wipe-all would also erase an
+/// earlier accepted command's payload (one-generation profile echo).
+pub fn discard_oldest_staged_profile(command: &ArtisanCommand) {
+    critical_section::with(|cs| match command {
+        ArtisanCommand::SetProfile => {
+            let _ = PARSED_PROFILE.borrow(cs).borrow_mut().pop_front();
+        }
+        ArtisanCommand::SetFanProfile => {
+            let _ = PARSED_FAN_PROFILE.borrow(cs).borrow_mut().pop_front();
+        }
+        ArtisanCommand::SetRorProfile => {
+            let _ = PARSED_ROR_PROFILE.borrow(cs).borrow_mut().pop_front();
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]
@@ -676,7 +908,7 @@ mod tests {
                     ("UNITS;F", ArtisanCommand::Units(true)),
                     ("FILT;5", ArtisanCommand::Filt(5)),
                     ("FILT;70,70,70,70", ArtisanCommand::Filt(70)),
-                    ("PID;ON", ArtisanCommand::StartRoast),
+                    ("PID;ON", ArtisanCommand::PidOn),
                     ("PID;OFF", ArtisanCommand::Stop),
                     ("read", ArtisanCommand::ReadStatus),
                     ("status", ArtisanCommand::StatusReport),
@@ -888,6 +1120,31 @@ mod tests {
     fn test_parse_io3_invalid_above() {
         let result = parse_artisan_command("IO3 150");
         assert!(matches!(result, Err(ParseError::OutOfRange)));
+    }
+
+    #[test]
+    fn test_parse_percentage_accepts_decimals_rounded() {
+        // S5: `OT1`/`IO3` accept decimals and round, like `OT2`.
+        assert_eq!(
+            parse_artisan_command("OT1;45.5"),
+            Ok(ArtisanCommand::SetHeater(46))
+        );
+        assert_eq!(
+            parse_artisan_command("OT1 45.4"),
+            Ok(ArtisanCommand::SetHeater(45))
+        );
+        assert_eq!(
+            parse_artisan_command("IO3 50.5"),
+            Ok(ArtisanCommand::SetFan(51))
+        );
+        assert!(matches!(
+            parse_artisan_command("OT1 -5"),
+            Err(ParseError::InvalidValue)
+        ));
+        assert!(matches!(
+            parse_artisan_command("OT1 100.4"),
+            Err(ParseError::OutOfRange)
+        ));
     }
 
     // Initialization handshake command tests (Phase 17)
@@ -1340,10 +1597,12 @@ mod tests {
     // ── TC4 PID commands ──────────────────────
 
     #[test]
-    fn test_pid_on_maps_to_start() {
+    fn test_pid_on_maps_to_pid_on_not_start() {
+        // H11: `PID;ON` enables firmware PID but NEVER clears a safety
+        // latch, so it must not alias `StartRoast` anymore.
         assert!(matches!(
             parse_artisan_command("PID,ON"),
-            Ok(ArtisanCommand::StartRoast)
+            Ok(ArtisanCommand::PidOn)
         ));
     }
 
@@ -1396,7 +1655,7 @@ mod tests {
     fn test_pid_semicolon_on() {
         assert!(matches!(
             parse_artisan_command("PID;ON"),
-            Ok(ArtisanCommand::StartRoast)
+            Ok(ArtisanCommand::PidOn)
         ));
     }
 
@@ -1544,7 +1803,7 @@ mod tests {
     fn test_pid_comma_still_works_on() {
         assert!(matches!(
             parse_artisan_command("PID,ON"),
-            Ok(ArtisanCommand::StartRoast)
+            Ok(ArtisanCommand::PidOn)
         ));
     }
 
@@ -1686,10 +1945,7 @@ mod tests {
     /// `PID,ON`/`PID,OFF`/`PID,SV,..` forms dispatched from `cmd`.
     #[test]
     fn test_pid_comma_forms_still_work_with_retokenise() {
-        assert_eq!(
-            parse_artisan_command("PID,ON"),
-            Ok(ArtisanCommand::StartRoast)
-        );
+        assert_eq!(parse_artisan_command("PID,ON"), Ok(ArtisanCommand::PidOn));
         assert_eq!(parse_artisan_command("PID,OFF"), Ok(ArtisanCommand::Stop));
         assert_eq!(
             parse_artisan_command("PID,SV,150"),
@@ -1740,6 +1996,95 @@ mod tests {
         assert_eq!(
             parse_artisan_command("UNITS;F"),
             Ok(ArtisanCommand::Units(true))
+        );
+    }
+
+    #[test]
+    fn test_sim_status_and_reset() {
+        assert_eq!(
+            parse_artisan_command("SIM;STATUS"),
+            Ok(ArtisanCommand::Sim(SimCommand::Status))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;RESET"),
+            Ok(ArtisanCommand::Sim(SimCommand::Reset))
+        );
+    }
+
+    #[test]
+    fn test_sim_temp_and_freeze() {
+        assert_eq!(
+            parse_artisan_command("SIM;TEMP;25.5;260"),
+            Ok(ArtisanCommand::Sim(SimCommand::Temp {
+                bean: 25.5,
+                env: 260.0
+            }))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;TEMP;OFF"),
+            Ok(ArtisanCommand::Sim(SimCommand::ClearTemp))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;FREEZE;ON"),
+            Ok(ArtisanCommand::Sim(SimCommand::Freeze(true)))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;FREEZE;0"),
+            Ok(ArtisanCommand::Sim(SimCommand::Freeze(false)))
+        );
+    }
+
+    #[test]
+    fn test_sim_charge_range() {
+        assert_eq!(
+            parse_artisan_command("SIM;CHARGE;0"),
+            Ok(ArtisanCommand::Sim(SimCommand::Charge(0.0)))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;CHARGE;300"),
+            Ok(ArtisanCommand::Sim(SimCommand::Charge(300.0)))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;CHARGE;301"),
+            Err(ParseError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn test_sim_fault_accepts_decimal_and_hex() {
+        assert_eq!(
+            parse_artisan_command("SIM;FAULT;0x21;0"),
+            Ok(ArtisanCommand::Sim(SimCommand::Fault {
+                bean: 0x21,
+                env: 0
+            }))
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;FAULT;33;128"),
+            Ok(ArtisanCommand::Sim(SimCommand::Fault {
+                bean: 33,
+                env: 128
+            }))
+        );
+    }
+
+    #[test]
+    fn test_sim_rejects_bad_arguments() {
+        assert_eq!(
+            parse_artisan_command("SIM;TEMP;700;20"),
+            Err(ParseError::OutOfRange)
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;FAULT;0xGG;0"),
+            Err(ParseError::InvalidValue)
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;FREEZE;MAYBE"),
+            Err(ParseError::InvalidValue)
+        );
+        assert_eq!(
+            parse_artisan_command("SIM;STATUS;EXTRA"),
+            Err(ParseError::InvalidValue)
         );
     }
 }

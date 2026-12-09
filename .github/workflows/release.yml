@@ -20,18 +20,18 @@ jobs:
     name: Build Firmware
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rust-src
           targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@v2
       - name: Build firmware
-        run: cargo build --release --target riscv32imc-unknown-none-elf --features embedded
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded
       - name: List build output
         run: ls -la target/riscv32imc-unknown-none-elf/release/libreroaster
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libreroaster-firmware
           path: target/riscv32imc-unknown-none-elf/release/libreroaster
@@ -44,9 +44,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download firmware artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: libreroaster-firmware
           path: ./firmware
@@ -59,7 +59,7 @@ jobs:
             echo "notes_file=" >> $GITHUB_OUTPUT
           fi
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: LibreRoaster ${{ github.ref_name }}
           body_path: ${{ steps.release_notes.outputs.notes_file }}

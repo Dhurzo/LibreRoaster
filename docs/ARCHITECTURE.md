@@ -1,8 +1,15 @@
 # LibreRoaster Architecture Guide
 
-**Last updated:** 2026-09-09
+**Last updated:** 2026-10-24
 
-This document describes the current firmware architecture of LibreRoaster from the implementation outward. It is written for engineers who need to reason about runtime behavior, ownership boundaries, timing, and the points where protocol handling meets real hardware.
+This document describes the current firmware architecture of LibreRoaster from the implementation
+outward. It is written for engineers who need to reason about runtime behavior, ownership
+boundaries, timing, and the points where protocol handling meets real hardware.
+
+Related documents: [`CONTROL_LOOP.md`](CONTROL_LOOP.md) for tick-level behavior,
+[`CONTROL_CORE.md`](CONTROL_CORE.md) for normative control rules,
+[`SAFETY_CASE.md`](SAFETY_CASE.md) for hazard evidence, and [`PROTOCOL.md`](PROTOCOL.md) for the
+wire contract.
 
 ## 1. System model
 
@@ -10,7 +17,7 @@ LibreRoaster is an ESP32-C3 firmware application with a host-testable Rust libra
 
 The design splits into two worlds:
 
-- **embedded runtime**: the actual device, built with `--features embedded` for `riscv32imc-unknown-none-elf`
+- **embedded runtime**: the actual device, built for `riscv32imc-unknown-none-elf` (the `embedded` feature enables the firmware binary target; the device code itself is selected by `target_arch = "riscv32"`)
 - **host runtime**: x86_64 builds used for parser, control, concurrency, and integration tests
 
 The embedded binary is `no_std`. That shapes almost every design choice: fixed-capacity strings, heapless buffers, explicit channels, and careful control over blocking behavior in the hot path.
@@ -29,7 +36,7 @@ On the embedded target, startup proceeds in this order:
 8. start `esp-rtos`,
 9. start the Embassy executor and spawn the firmware task graph.
 
-The binary also contains a safe-shutdown path for initialization failures. That path formats an Artisan-style error, emits traceability data, steals peripherals to gain LED access, and then blinks GPIO8 indefinitely.
+The binary also contains a safe-shutdown path for initialization failures. That path formats an Artisan-style error, emits traceability data, steals peripherals to gain LED access, and then loops forever blinking GPIO8 (3 × 200 ms low / 200 ms high, then a ~1 s pause) while feeding the RTC watchdog so the chip stays in the visible failure state instead of resetting.
 
 ## 3. Application composition
 
@@ -61,35 +68,30 @@ also means the `ServiceContainer` becomes the central ownership hub.
 `ServiceContainer` is the process-wide service locator. It owns three
 fields on host (`roaster`: async-mutex guarded control state,
 `artisan_input`, `watchdog_feeder`), plus a fourth embedded-only field
-`status_led` on `riscv32` (`service_container.rs:35-52`):
+`status_led` on `riscv32`.
 
 The command channel (`ARTISAN_CMD_CHANNEL`), the output channel, and the
 command multiplexer are module-level `static`s that the container accesses
 through accessor methods (`get_artisan_channel`, `get_output_channel`,
 `get_multiplexer`).
 
-> F5.2 refactor note: the previous **dual-slot design** — a sync
-> `Mutex<RefCell<Option<_>>>` mirror (`roaster_sync`) plus an async embassy
-> mutex, with a lazy “initialization handoff” migration on startup — was
-> **removed**. There is now a single async-mutex ownership slot, so no
-> sync/async handoff phase exists. `ServiceContainer::init_roaster` writes
-> directly into the one mutex via `try_lock()`.
+`ServiceContainer` uses a single async-mutex ownership slot; there is no
+sync/async initialization handoff. `ServiceContainer::init_roaster` writes
+directly into that mutex via `try_lock()`.
 
 ## 4. Task graph
 
 The embedded system is built around a fixed task graph: 5 long-lived worker
-tasks spawned by `Application::start_tasks` (`src/application/app_builder.rs:212-229`) plus
-the `async_main_task` supervisor (`src/main.rs:99-116`, spawned via
-`executor.run` in `src/main.rs:261-263`)
-(6 Embassy tasks total; docs count the 5 workers).
+tasks spawned by `Application::start_tasks` plus the `async_main_task` supervisor (six Embassy
+tasks total; this document counts the five long-lived workers).
 
 ### Input side
 
-The input path was simplified in F5.3: reader tasks now own both byte collection and command parsing directly — the separate queue-processor tasks were removed.
+Reader tasks own both byte collection and command parsing directly; there are no separate
+queue-processor tasks.
 
 - **USB reader task**: gathers bytes from native USB CDC and parses commands
 - **UART reader task**: gathers bytes from UART0 and parses commands
-- **control loop task**: drains commands, updates control, emits telemetry
 
 ### Core runtime
 
@@ -97,13 +99,12 @@ The input path was simplified in F5.3: reader tasks now own both byte collection
 
 Its responsibilities are:
 
-1. drain and process pending commands,
-2. update command latency metrics,
-3. run sensor acquisition,
-4. run control update logic,
-5. write actuator state,
-6. feed watchdogs,
-7. emit live telemetry and instrumentation.
+1. run sensor acquisition,
+2. drain and process pending commands (recording command latency),
+3. run control update logic,
+4. write actuator state,
+5. feed watchdogs,
+6. emit live telemetry and instrumentation.
 
 ### Output side
 
@@ -113,7 +114,7 @@ This keeps formatting and transport output decoupled from the control loop itsel
 
 ### Auxiliary runtime
 
-- **regression task**: handles over-temperature regression execution when built for the embedded target **with the `regression` feature**. Without that feature (and on host), the task is a no-op stub that sleeps forever; the fixture catalogue is currently empty, so even a regression build replays zero fixtures and emits `SAFETY OT-REGRESSION-EMPTY no_fixtures`.
+- **regression task**: handles over-temperature regression execution when built for the embedded target **with the `regression` feature**. Without that feature (and on host), the task is a no-op stub that sleeps forever. A regression build walks heater/fan to an over-temperature self-test, forces an emergency shutdown, replays the 3 HIL-validated fixtures (`warm_normal`, `cold_negative`, `bean_open_fault`), feeds the watchdog, and emits the recovery marker. A `REG` request is only acknowledged (`OK regression_started`) when the capacity-1 trigger accepts it; a second request while one is pending gets `ERR regression_busy`.
 
 ## 5. Command and telemetry data flow
 
@@ -121,7 +122,8 @@ The runtime data path is:
 
 1. Artisan sends text over USB CDC or UART.
 2. Reader tasks collect bytes until a command boundary is reached.
-3. The reader task itself parses the text into `ArtisanCommand` values (F5.3 — there are no separate queue-processor tasks).
+3. The reader task parses the text into `ArtisanCommand` values; there are no separate
+   queue-processor tasks.
 4. Parsed commands enter the shared command channel.
 5. The control loop drains commands and calls `RoasterControl::process_artisan_command`.
 6. Some commands generate immediate formatted output.
@@ -149,7 +151,7 @@ That is why duplicate-response bugs have historically appeared around `STATUS`: 
 - safety transitions,
 - runtime status publication.
 
-The v5.4 refactoring split responsibilities into four controller submodules
+The control core is split into four controller submodules
 (`src/control/controllers/`):
 
 - **SensorController** — sensor sampling, validation, EMA filtering, per-channel fault debounce
@@ -163,9 +165,14 @@ The v5.4 refactoring split responsibilities into four controller submodules
 
 But the architectural truth remains the same: `RoasterControl` is the single object where protocol intent becomes hardware behavior.
 
+Three concerns live in small pure modules next to it — `mode.rs` (`ControlMode`), `batch.rs`
+(`BatchState`) and `probe_stuck.rs` (`ProbeStuckDetector`) — and a golden-trace test
+(`tests/core_golden.rs`) freezes the behaviour of the whole core. Read
+[`CONTROL_CORE.md`](CONTROL_CORE.md) before changing anything in `src/control/`.
+
 ### State model
 
-The high-level firmware states are (`src/config/constants.rs:240-251`):
+The high-level firmware states are defined in `src/config/constants.rs`:
 
 - `Idle`
 - `Preheating`
@@ -173,8 +180,7 @@ The high-level firmware states are (`src/config/constants.rs:240-251`):
 - `Stable`
 - `Error`
 
-Audit M-A7 (2026-08-11): `Cooling`, `Fault` and `EmergencyStop` were removed
-— zero references existed; every failure transition uses `Error`.
+Every failure transition uses `Error`; the state set above is the complete set.
 
 These are not UI-only states. They influence how commands are interpreted, whether PID is active, and whether the heater is allowed to drive power.
 
@@ -204,8 +210,8 @@ The device controls:
 - **heater** through an SSR-backed LEDC channel,
 - **fan** through a separate LEDC-backed PWM path,
 - **heat detection** through a GPIO input used as a hardware sanity signal
-  (optional circuit — builds without it use the `no-heat-sense` feature;
-  see `docs/HARDWARE.md` §8).
+  (optional circuit — interpreted only with the opt-in `heat-sense` feature;
+  see [`HARDWARE.md`](HARDWARE.md) §8).
 
 The LEDC subsystem is wrapped by a guard layer to catch long or stalled access paths.
 
@@ -254,8 +260,9 @@ The MAX31856 one-shot conversion dominates the real tick: each control-loop
 tick waits `MAX31856_CONVERSION_TIME_MS = 210` ms on top of the 100 ms timer,
 so the **actual cadence is ≈ 310–330 ms**
 (`CONTROL_LOOP_TICK_MS = CONTROL_LOOP_PERIOD_MS + MAX31856_CONVERSION_TIME_MS`).
-The `160 ms` figure sometimes quoted elsewhere is the sensor read interval
-(`TEMPERATURE_READ_INTERVAL_MS`), not the loop cycle.
+`TEMPERATURE_READ_INTERVAL_MS = 160` is a legacy API-compatibility constant; it
+does not describe the current sensor read or the loop cycle. The real
+one-shot wait is `MAX31856_CONVERSION_TIME_MS = 210 ms`.
 
 The code compensates with stale-data protection and instrumentation, but
 developers must not assume the control loop is operating on fresh sensor data
@@ -267,66 +274,32 @@ real ticks).
 
 ## 10. Safety architecture
 
-LibreRoaster’s safety story is layered, not singular.
+Safety is layered, not singular. Each layer has a different failure mode and a different recovery
+path:
 
-### Control and thermal safeguards
+- **Thermal and sensor guards** — over-temperature cutoff, stale-temperature invalidation,
+  probe-stuck detection, RoR limits, and sensor fault debounce.
+- **Actuator guards** — emergency heater-off, fan floor, SSR cycle guard, slew limiting, and
+  optional heat-source cross-check.
+- **Runtime guards** — software watchdog reporting, hardware RTC watchdog reset, LEDC timeout
+  counters, bounded command/output channels, and a panic path that drives the SSR control line low.
+- **Operator-visible state** — a latched fault rejects re-energizing commands and is reported on the
+  wire; `STATUS` exposes watchdog, guard, PID, latency, and fault state.
 
-- over-temperature shutdown threshold
-- stale-temperature invalidation
-- emergency stop path
-- heat-source detection
-
-### Runtime safeguards
-
-- software watchdog reporting
-- hardware RTC watchdog reset
-- LEDC timeout guard
-- command-rate limiting
-
-### Diagnostic visibility
-
-The `STATUS` line exports watchdog health, guard timeout counts, PID internals, command latency, regression state, and current display scale. The firmware is built so external automation can detect not only roast conditions but also operational degradation.
-
-Since the A-TC4 audit (2026-08-12), internal safety traps additionally
-emit a `ERR safety_fault <reason>` line on the wire exactly once per latch
-event (`emergency_shutdown` in `RoasterControl`) — a connected host learns
-about the latch immediately instead of discovering it through the next
-rejected command. The operator-initiated `STOP` path does not emit it.
-While the latch is armed, the handshake commands `CHAN`/`UNITS`/`FILT`
-plus `SetStreaming` (`STREAM;ON`/`STREAM;OFF`, allowed under latch per
-`src/control/roaster_control.rs:1137`) remain accepted (they carry no
-actuator side effects), so Artisan can
-reconnect to a latched device instead of looping on "Arduino could not set
-channels/units/filters"; every re-energizing command stays rejected.
-
-The rate-of-rise guard is two-tier since the A-TC4-D audit (2026-08-12):
-soft-band exceedances (0.5–1.0 °C/s) require ~3.7 s of sustained rate
-before latching, so a brief light-roast turnaround spike no longer
-false-trips, while the hard band (> 1.0 °C/s) keeps the fast 3-tick latch.
-In manual/software-PID mode the probe-stuck detector is two-stage
-(A-TC4-C): a wire warning at 120 s of flat BT, the latch at 300 s.
+The hazard table, threshold rationale, and test evidence live in [`SAFETY_CASE.md`](SAFETY_CASE.md).
+State transitions and latch recovery live in [`CONTROL_LOOP.md`](CONTROL_LOOP.md). Wire-level error
+and latch semantics live in [`PROTOCOL.md`](PROTOCOL.md).
 
 ## 11. Protocol boundary with Artisan
 
-LibreRoaster is compatible with the official Artisan application at the serial-command level, but it is not a full reimplementation of Artisan’s broader ecosystem.
+LibreRoaster is compatible with the official Artisan application at the serial-command level. It
+implements TC4-style command/response flows, temperature-scale negotiation, PID and profile
+commands, and live telemetry. It is not a reimplementation of Artisan's broader ecosystem: profile
+file interchange, WebSocket/Modbus device modes, artisan.plus synchronization, and the full vendor
+driver matrix are out of scope.
 
-It implements:
-
-- TC4-style command/response flows,
-- temperature scale negotiation,
-- PID command aliases,
-- profile-following commands,
-- live telemetry.
-
-It does not natively implement:
-
-- Artisan profile file interchange,
-- WebSocket device mode,
-- Modbus device mode,
-- artisan.plus cloud synchronization,
-- the broader vendor-driver matrix that Artisan supports.
-
-That boundary is intentional. LibreRoaster is a device firmware endpoint, not a desktop roasting suite.
+The exact command grammar, response shapes, error tokens, and compatibility boundary belong to
+[`PROTOCOL.md`](PROTOCOL.md).
 
 ## 12. Architectural pressure points
 
@@ -342,11 +315,10 @@ If a future change affects one of these areas, it is architectural work, not jus
 
 ## 13. Reading order for new contributors
 
-For a cold technical reader, the best order is:
-
-1. this architecture guide,
-2. the protocol reference (`docs/PROTOCOL.md`),
-3. the hardware guide (`docs/HARDWARE.md`),
-4. the development guide (`docs/DEVELOPMENT.md`),
-5. the instrumentation guide (`docs/INSTRUMENTATION.md`),
-6. check `CONTEXT.md` (repo root) for current project state and source layout.
+1. [`../CONTEXT.md`](../CONTEXT.md) for current state and constraints.
+2. this architecture guide.
+3. [`CONTROL_LOOP.md`](CONTROL_LOOP.md) for the tick and control flow.
+4. [`PROTOCOL.md`](PROTOCOL.md) for the serial contract.
+5. [`HARDWARE.md`](HARDWARE.md) for pins and electrical constraints.
+6. [`DEVELOPMENT.md`](DEVELOPMENT.md) for build and verification.
+7. [`README.md`](README.md) for the full documentation map.

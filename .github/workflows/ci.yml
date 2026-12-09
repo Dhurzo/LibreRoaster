@@ -15,8 +15,8 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
@@ -25,8 +25,8 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy, rust-src
           targets: riscv32imc-unknown-none-elf
@@ -37,13 +37,21 @@ jobs:
             -W clippy::unwrap_used \
             -W clippy::expect_used \
             -W clippy::panic
+      # N23 (re-audit 2026-10-05): the `test` feature gates real code
+      # (multiplexer, usb_cdc tasks); lint it too.
+      - name: Clippy (host, test feature)
+        run: |
+          cargo clippy --locked --all-targets --features test -- \
+            -W clippy::unwrap_used \
+            -W clippy::expect_used \
+            -W clippy::panic
 
   embedded-clippy:
     name: Clippy (ESP32-C3 / riscv32imc)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy, rust-src
           targets: riscv32imc-unknown-none-elf
@@ -63,39 +71,62 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rust-src
           targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@v2
       - name: Run host tests
-        run: cargo test --target x86_64-unknown-linux-gnu --features test --lib --tests --no-fail-fast
+        run: cargo test --locked --target x86_64-unknown-linux-gnu --features test --lib --tests --no-fail-fast
+      # H4: the SSR heat-sense state machine (`src/hardware/ssr_logic.rs`)
+      # only compiles its pin-interpretation path with `heat-sense`, so its
+      # unit tests need this cell — the default host run gates them out.
+      - name: Run heat-sense state-machine tests
+        run: cargo test --locked --target x86_64-unknown-linux-gnu --features test,heat-sense --lib hardware::ssr_logic --no-fail-fast
       # Bug C4b (2026-07-25): doctests for the doc-comment examples live in
       # `src/common/`. Without an explicit step, a copy-pasted snippet that
       # no longer compiles would slip through CI silently.
       - name: Run doctests
-        run: cargo test --target x86_64-unknown-linux-gnu --features test --doc
+        run: cargo test --locked --target x86_64-unknown-linux-gnu --features test --doc
+      # T12 (audit 2026-12): surface the command-latency canary's p50/p99/max
+      # to the workflow summary so the operational envelope is visible without
+      # digging through raw logs. Publication is additive and never blocks CI
+      # (continue-on-error): the canary itself already gates in "Run host tests"
+      # (--tests runs it). The test file is deliberately untouched.
+      - name: Publish latency canary (non-blocking)
+        continue-on-error: true
+        run: |
+          cargo test --locked --test command_latency_p99 --features test \
+            --target x86_64-unknown-linux-gnu -- --nocapture 2>&1 \
+            | tee /tmp/latency.log || true
+          {
+            echo '### Command latency canary (p50 / p99 / max)'
+            echo ''
+            echo '```'
+            grep -E "path: p50=[0-9]" /tmp/latency.log || echo '(no latency output captured)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   regression:
     name: Regression Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rust-src
           targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@v2
       - name: Run regression tests
-        run: cargo test --features "test,regression" --target x86_64-unknown-linux-gnu --no-fail-fast
+        run: cargo test --locked --features "test,regression" --target x86_64-unknown-linux-gnu --no-fail-fast
 
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: llvm-tools-preview, rust-src
           targets: riscv32imc-unknown-none-elf
@@ -109,13 +140,13 @@ jobs:
           # so the conversion math (tests/sensor_conversion.rs), the
           # regression status suite and the L3 simulated-sensors pipeline are
           # instrumented — previously they showed as uncovered in Codecov.
-          cargo llvm-cov --target x86_64-unknown-linux-gnu \
+          cargo llvm-cov --locked --target x86_64-unknown-linux-gnu \
             --features "test,regression,simulated-sensors" \
             --no-fail-fast \
             --lcov \
             --output-path target/coverage/lcov.info
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/coverage/lcov.info
@@ -126,14 +157,22 @@ jobs:
     name: Embedded Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rust-src
           targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@v2
+      - name: Verify pinned toolchain
+        # Keep rust-toolchain.toml, Cargo.toml's rust-version and the CI
+        # action in sync; fail loudly if one of them drifts.
+        run: rustc --version | grep -F "1.95.0"
       - name: Build for ESP32-C3
-        run: cargo build --release --target riscv32imc-unknown-none-elf --features embedded
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded
+      # H4: `heat-sense` is opt-in — the pin-interpretation path must also
+      # compile on the device target (it is cfg'd out of the default build).
+      - name: Build with heat-sense for ESP32-C3
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded,heat-sense
       # Bug V2-6: the `regression` feature has been broken for the embedded
       # target across THREE rounds of "fixes" because nothing in CI compiled
       # `--features embedded,regression`. It pulls host-only crates (or, after
@@ -141,10 +180,80 @@ jobs:
       # This 6-line step surfaces a class of breakage that previously escaped
       # every green CI run.
       - name: Build regression feature for ESP32-C3
-        run: cargo build --release --target riscv32imc-unknown-none-elf --features embedded,regression
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded,regression
       # Bug C4b (2026-07-25): build the `embedded,instrumentation` cell that
       # nobody compiled; without it, dead-code from the telemetry path that
       # is gated on `instrumentation` accumulates and a producer/consumer can
       # silently desynchronise.
       - name: Build with instrumentation for ESP32-C3
-        run: cargo build --release --target riscv32imc-unknown-none-elf --features embedded,instrumentation
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded,instrumentation
+      # N23 (re-audit 2026-10-05): `--examples` never builds the firmware
+      # binary; the simulated-sensors firmware (first Artisan connection) must
+      # compile too.
+      - name: Build simulated-sensors firmware for ESP32-C3
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded,simulated-sensors
+      - name: Build HIL examples (ESP32-C3)
+        run: cargo build --release --locked --target riscv32imc-unknown-none-elf --features embedded,simulated-sensors --examples
+
+  future-stable:
+    name: Future stable (non-blocking)
+    runs-on: ubuntu-latest
+    # Pinned 1.95.0 is the release toolchain. This job only warns when a
+    # newer stable breaks the build, so it never blocks a PR.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+          targets: riscv32imc-unknown-none-elf
+      - uses: Swatinem/rust-cache@v2
+      - name: Check embedded build with current stable
+        env:
+          # rust-toolchain.toml pins 1.95.0; override it for this probe only.
+          RUSTUP_TOOLCHAIN: stable
+        run: cargo check --locked --release --target riscv32imc-unknown-none-elf --features embedded
+
+  simulation-profiles:
+    name: Simulation profile (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: F3 typical roast
+            features: embedded,simulated-typical-roast
+          - profile: F4 web medium roast
+            features: embedded,simulated-web-medium-roast
+          - profile: F5 closed-loop plant
+            features: embedded,simulated-plant
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rust-src
+          targets: riscv32imc-unknown-none-elf
+      - uses: Swatinem/rust-cache@v2
+      - name: Build simulation profile
+        run: |
+          cargo build --release --locked \
+            --target riscv32imc-unknown-none-elf \
+            --features "${{ matrix.features }}"
+      - name: Reject incompatible simulation features
+        if: matrix.features == 'embedded,simulated-typical-roast'
+        run: |
+          if cargo check --locked --target riscv32imc-unknown-none-elf \
+            --features embedded,simulated-sensors,heat-sense \
+            > /tmp/incompatible-features.log 2>&1; then
+            echo "expected simulated-sensors + heat-sense to be rejected" >&2
+            exit 1
+          fi
+          grep -q "incompatible" /tmp/incompatible-features.log
+
+          if cargo check --locked --target riscv32imc-unknown-none-elf \
+            --features embedded,simulated-typical-roast,simulated-web-medium-roast \
+            > /tmp/incompatible-profiles.log 2>&1; then
+            echo "expected both simulation profile features to be rejected" >&2
+            exit 1
+          fi
+          grep -q "mutually exclusive" /tmp/incompatible-profiles.log

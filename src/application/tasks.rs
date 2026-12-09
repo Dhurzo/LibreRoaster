@@ -22,7 +22,6 @@ use crate::logging::traceability::{
 };
 use crate::output::artisan::ArtisanFormatter;
 use crate::output::artisan::MutableArtisanFormatter;
-use crate::safety::regression;
 use crate::safety::watchdog::WatchdogError;
 use core::fmt::Write;
 use embassy_executor::task;
@@ -235,16 +234,13 @@ async fn drain_commands(tick_state: &mut TickState) {
     // When the artisan channel is full, `try_send` returns Err, surfaced to
     // the host as `ERR channel_full command_dropped` so Artisan can retry.
     // Real backpressure is the channel capacity itself.
+    // NB: the `REG` (RunRegression) side-channel trigger used to live here.
+    // BUG-2d-1 (audit 2026-10-16) moved it into `handle_run_regression`,
+    // under the roaster mutex: the command-path latch gate rejects `REG`
+    // while armed (H14) before the trigger is consulted, and the handler
+    // acknowledges `OK regression_started` only when the capacity-1 trigger
+    // actually accepted the request.
     while let Ok(traced_command) = cmd_channel.try_receive() {
-        if let crate::config::ArtisanCommand::RunRegression = traced_command.command {
-            // `request_regression()` starts the runner (embedded +
-            // `regression` feature) or is a no-op stub (host); the command
-            // then flows through the normal handler path so
-            // `handle_run_regression` emits `OK regression_started` or
-            // `ERR regression_disabled` via the output channel.
-            regression::request_regression();
-        }
-
         tick_state.tick_trace_id = Some(traced_command.trace_id);
         let output_channel = ServiceContainer::get_output_channel();
 
@@ -260,7 +256,9 @@ async fn drain_commands(tick_state: &mut TickState) {
                 }
 
                 let status = roaster.get_status();
-                (result, latency, status)
+                // DIFF E2: READ channels 3/4 (None unless Artisan asked).
+                let extras = roaster.read_extra_channels();
+                (result, latency, status, extras)
             },
         )
         .await;
@@ -269,7 +267,7 @@ async fn drain_commands(tick_state: &mut TickState) {
         let mut status_snapshot = SystemStatus::default();
 
         match command_outcome {
-            Ok((result, latency, status)) => {
+            Ok((result, latency, status, extras)) => {
                 latency_us = latency;
                 status_snapshot = status;
                 match result {
@@ -294,8 +292,10 @@ async fn drain_commands(tick_state: &mut TickState) {
                         } else if let crate::config::ArtisanCommand::ReadStatus =
                             traced_command.command
                         {
-                            let response =
-                                ArtisanFormatter::format_read_response_full(&status_snapshot);
+                            let response = ArtisanFormatter::format_read_response_with_extras(
+                                &status_snapshot,
+                                extras,
+                            );
 
                             if let Ok(line) =
                                 String::<TRACE_EVENT_MAX_LEN>::try_from(response.as_str())
@@ -941,8 +941,13 @@ async fn update_status_led_stage() {
 /// Execute one iteration of the control loop tick.
 ///
 /// Extracted from `control_loop_task` for testability. Contains the full tick
-/// sequence: drain commands → read sensors → error checks → control update →
+/// sequence: read sensors → drain commands → error checks → control update →
 /// LEDC write → watchdog feed → telemetry emit → finalize.
+///
+/// Sensors are sampled *before* commands are drained (S7): a `READ` handled in
+/// this tick then reports the fresh sample instead of the previous tick's
+/// ~0.3 s-old state, and a command that would re-energize is evaluated
+/// against the just-latched over-temperature instead of the prior reading.
 ///
 /// Does NOT include the `Timer::after(CONTROL_LOOP_PERIOD_MS)` — that's the
 /// caller's responsibility.
@@ -954,9 +959,11 @@ async fn control_loop_tick(tick_state: &mut TickState, output_channel: &OutputCh
     let guard_total_timeouts = ledc_guard::total_timeouts();
     let guard_timeout_happened = guard_total_timeouts != tick_state.last_guard_total_timeouts;
 
-    drain_commands(tick_state).await;
-
+    // S7: sample first so this tick's READ response and command decisions use
+    // the current sensor state, not the previous tick's snapshot.
     read_sensors(tick_state, guard_timeout_happened, output_channel).await;
+
+    drain_commands(tick_state).await;
 
     // C3: Track consecutive sensor errors — trigger emergency shutdown at threshold.
     if tick_state.sensor_err.is_some() {

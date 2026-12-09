@@ -2,7 +2,7 @@
 use super::*;
 use crate::common::{StubFan, StubHeater};
 use crate::config::{ArtisanCommand, RoasterCommand, RoasterState, SsrHardwareStatus};
-use crate::control::traits::Fan;
+use crate::control::traits::{Fan, Heater};
 use crate::hardware::sensors::SensorConversionHub;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -322,6 +322,130 @@ fn artisan_set_fan_profile_with_no_data_returns_ok() {
     assert!(result.is_ok());
 }
 
+// ── BUG-2c-1 (audit 2026-10-04): a refused PROFILE/FANPROFILE must not
+// leave an orphaned staged payload behind ──────────
+//
+// Lib tests run in parallel threads over the SAME global parser FIFOs, and
+// the parser's own tests stage `0,180;120,200` / `0,20;60,50;120,100` /
+// `0,30` without consuming them — so these tests match leaked payloads by
+// UNIQUE marker content, never by FIFO position or emptiness.
+
+fn take_profiles_while_matching(marker_temp: f32) -> bool {
+    let mut leaked = false;
+    while let Some(profile) = crate::input::parser::take_profile() {
+        if profile
+            .setpoints
+            .iter()
+            .any(|sp| sp.temperature == marker_temp)
+        {
+            leaked = true;
+        }
+    }
+    leaked
+}
+
+fn take_fan_profiles_while_matching(marker_speed: u8) -> bool {
+    let mut leaked = false;
+    while let Some(profile) = crate::input::parser::fan_profile_take() {
+        if profile
+            .setpoints
+            .iter()
+            .any(|sp| sp.fan_speed == marker_speed)
+        {
+            leaked = true;
+        }
+    }
+    leaked
+}
+
+#[test]
+fn set_profile_rejected_under_latch_drains_staged_profile_fifo() {
+    let mut ctrl = make_control();
+    let _ = ctrl.emergency_shutdown("test latch");
+
+    // Parse-time staging is the production path: the payload lands in the
+    // parser FIFO when the PROFILE line is parsed, before dispatch.
+    assert!(matches!(
+        crate::input::parse_artisan_command("PROFILE;7,77;42,133"),
+        Ok(ArtisanCommand::SetProfile)
+    ));
+
+    // The latch gate refuses the command...
+    assert!(ctrl
+        .process_artisan_command(ArtisanCommand::SetProfile)
+        .is_err());
+
+    // ...and the staged payload (marker 77) must be GONE, not left for the
+    // next roast to silently apply.
+    assert!(
+        !take_profiles_while_matching(77.0),
+        "a refused PROFILE must not leave an orphaned staged payload"
+    );
+}
+
+#[test]
+fn set_fan_profile_rejected_under_latch_drains_staged_fifo() {
+    let mut ctrl = make_control();
+    let _ = ctrl.emergency_shutdown("test latch");
+
+    assert!(matches!(
+        crate::input::parse_artisan_command("FANPROFILE;11,77;22,33"),
+        Ok(ArtisanCommand::SetFanProfile)
+    ));
+
+    assert!(ctrl
+        .process_artisan_command(ArtisanCommand::SetFanProfile)
+        .is_err());
+
+    assert!(
+        !take_fan_profiles_while_matching(77),
+        "a refused FANPROFILE must not leave an orphaned staged payload"
+    );
+}
+
+#[test]
+fn profile_echo_across_latch_recovery_is_eliminated() {
+    // End-to-end shape of BUG-2c-1: the operator loads a profile while the
+    // device is latched (refused + drained), recovers, then loads the real
+    // profile — the applied roast curve must never be the refused one.
+    let mut ctrl = make_control();
+    let _ = ctrl.emergency_shutdown("test latch");
+
+    assert!(matches!(
+        crate::input::parse_artisan_command("PROFILE;7,77;42,133"),
+        Ok(ArtisanCommand::SetProfile)
+    ));
+    assert!(ctrl
+        .process_artisan_command(ArtisanCommand::SetProfile)
+        .is_err());
+
+    // Sanctioned recovery: `PID;OFF` parses to `ArtisanCommand::Stop` and
+    // clears the latch.
+    assert!(ctrl.process_artisan_command(ArtisanCommand::Stop).is_ok());
+    assert!(!ctrl.get_status().fault_condition);
+
+    // The new batch's profile stages and dispatches cleanly.
+    assert!(matches!(
+        crate::input::parse_artisan_command("PROFILE;13,123;99,210"),
+        Ok(ArtisanCommand::SetProfile)
+    ));
+    assert!(ctrl
+        .process_artisan_command(ArtisanCommand::SetProfile)
+        .is_ok());
+
+    // The applied curve must NOT contain the refused profile's marker
+    // (77); with the drain fix, only the fresh profile got applied.
+    let applied = ctrl
+        .active_profile
+        .as_ref()
+        .expect("a profile must be applied after dispatch");
+    assert!(
+        !applied.setpoints.iter().any(|sp| sp.temperature == 77.0),
+        "the refused profile must never be the one applied (got {:?})",
+        applied.setpoints
+    );
+}
+
 #[test]
 fn artisan_run_regression_returns_ok() {
     let mut ctrl = make_control();
@@ -513,8 +637,8 @@ fn off_with_latched_emergency_rearms_ssr_hardware_status() {
 }
 
 #[test]
-fn start_with_latch_rearms_ssr_hardware_status() {
-    // START is a documented re-energizing recovery — it must also re-arm
+fn start_with_latch_is_rejected_and_pid_off_rearms_ssr_hardware_status() {
+    // S2: START no longer recovers a latch. `PID;OFF` does, and must re-arm
     // the SSR availability state machine.
     let heater = StubHeater::new();
     heater.set_status(SsrHardwareStatus::NotDetected);
@@ -524,11 +648,131 @@ fn start_with_latch_rearms_ssr_hardware_status() {
     assert!(ctrl.safety().is_emergency_active());
 
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
-    assert!(r.is_ok(), "START recovery must succeed: {:?}", r);
+    assert!(r.is_err(), "START must be rejected while latched: {:?}", r);
+    assert!(ctrl.safety().is_emergency_active());
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::Stop);
+    assert!(r.is_ok(), "PID;OFF recovery must succeed: {:?}", r);
     assert_eq!(
         ctrl.get_status().ssr_hardware_status,
         SsrHardwareStatus::Available,
-        "START recovery must re-arm the SSR availability"
+        "PID;OFF recovery must re-arm the SSR availability"
+    );
+}
+
+// ── H11: PID;ON never clears a safety latch ──────────────
+
+#[test]
+fn pid_on_rejected_while_latched_and_keeps_latch() {
+    // An automatic Artisan event (pidOnCHARGE sends PID;LIMIT + PID;ON)
+    // must NOT re-energize the heater after a safety latch.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
+    assert!(ctrl.safety().is_emergency_active());
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::PidOn);
+    assert!(
+        r.is_err(),
+        "PID;ON while latched must be rejected, got {:?}",
+        r
+    );
+    assert!(
+        ctrl.safety().is_emergency_active(),
+        "latch must stay armed after PID;ON"
+    );
+    assert!(
+        !ctrl.get_status().pid_enabled,
+        "PID must not engage while latched"
+    );
+}
+
+#[test]
+fn pid_on_without_latch_enables_pid_like_start() {
+    // Without a latch, PID;ON behaves like START (profile/default handoff)
+    // but the distinction matters only for the latch path above.
+    let mut ctrl = make_control();
+    let r = ctrl.process_artisan_command(ArtisanCommand::PidOn);
+    assert!(r.is_ok(), "PID;ON without latch must succeed: {:?}", r);
+    assert!(ctrl.get_status().pid_enabled);
+    assert_eq!(
+        ctrl.get_state(),
+        crate::config::constants::RoasterState::Heating
+    );
+}
+
+#[test]
+fn start_does_not_recover_latched_roaster() {
+    // S2: START must not clear a safety latch; PID;OFF is the only recovery.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
+    assert!(ctrl.safety().is_emergency_active());
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert!(r.is_err(), "START must be rejected while latched: {:?}", r);
+    assert!(ctrl.safety().is_emergency_active());
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    assert!(!ctrl.safety().is_emergency_active());
+}
+
+// ── H1: no integrator windup across latch recovery ──
+
+#[test]
+fn pid_integrator_does_not_wind_up_across_latch_recovery() {
+    // H1: regulate on target, hold an internal latch 60 s with BT sagging,
+    // then recover with PID;OFF + START. The integrator must NOT jump by
+    // error × latch-duration (≈ 600 °C·s) in the first post-recovery tick.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert!(ctrl.get_status().pid_enabled);
+
+    let t0 = Instant::from_millis(2_000_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    for i in 0..6u64 {
+        let t = Instant::from_millis(t0.as_millis() + i * 310);
+        ctrl.update_temperatures(225.0, 245.0, t).unwrap();
+        let _ = ctrl.update_control(t);
+    }
+    let i_before = ctrl.dispatch().pid_integrator_value();
+
+    // Internal latch (heater cut, BT sags to 215 °C over 60 s). While
+    // latched the PID never computes, so its timing goes stale by the
+    // whole hold — the exact H1 setup.
+    let _ = ctrl.emergency_shutdown("repro latch");
+    assert!(ctrl.safety().is_emergency_active());
+    for i in 0..200u64 {
+        let t = Instant::from_millis(t0.as_millis() + 2000 + i * 310);
+        ctrl.update_temperatures(215.0, 235.0, t).unwrap();
+        let _ = ctrl.update_control(t);
+    }
+
+    // Recovery with PID;OFF (the only sanctioned un-latch), then START to
+    // re-arm the PID. The integrator must not jump across the latch hold.
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert!(r.is_ok(), "START after PID;OFF must succeed: {:?}", r);
+    assert!(ctrl.get_status().pid_enabled);
+
+    let t_rec = Instant::from_millis(t0.as_millis() + 2000 + 200 * 310 + 310);
+    ctrl.status_mut().last_command_received_at_ms = t_rec.as_millis();
+    ctrl.update_temperatures(215.0, 235.0, t_rec).unwrap();
+    let _ = ctrl.update_control(t_rec);
+    let i_after = ctrl.dispatch().pid_integrator_value();
+
+    assert!(
+        (i_after - i_before).abs() < 50.0,
+        "H1: integrator jump across a 60 s latch must stay small, before={:.1} after={:.1}",
+        i_before,
+        i_after
+    );
+    // With BT 10 °C below SV the P-term alone asks ~20 % — nowhere near a
+    // windup-pinned 100 %.
+    assert!(
+        ctrl.last_desired_heater_output() < 90.0,
+        "H1: first post-recovery output must be sane, got {:.1}%",
+        ctrl.last_desired_heater_output()
     );
 }
 
@@ -629,7 +873,7 @@ fn ror_guard_skipped_in_preheat_empty_drum() {
     assert_eq!(ctrl.get_state(), RoasterState::Preheating);
 
     // Inject two samples ~0.8s apart with a 1.0 °C jump → 1.25 °C/s,
-    // well above MAX_BT_RATE_OF_RISE (0.5 °C/s). The derivative filter
+    // well above MAX_BT_RATE_OF_RISE (0.75 °C/s). The derivative filter
     // (α=0.3) will produce a non-zero rate that exceeds the limit. The
     // guard must NOT fire in Preheating.
     let t0 = Instant::from_millis(0);
@@ -720,6 +964,18 @@ fn start_during_active_roast_is_ignored() {
 }
 
 // ── Temporal backstops protect manual mode too ──────────
+
+#[test]
+fn read_command_refreshes_comms_idle_timer() {
+    let mut ctrl = make_control();
+    ctrl.status_mut().last_command_received_at_ms = 1_000;
+
+    let now = Instant::from_millis(20_000);
+    ctrl.process_artisan_command_at(ArtisanCommand::ReadStatus, now)
+        .expect("READ must be accepted");
+
+    assert_eq!(ctrl.get_status().last_command_received_at_ms, 20_000);
+}
 
 #[test]
 fn comms_idle_protects_manual_mode_when_heater_energized() {
@@ -891,9 +1147,8 @@ fn preheat_drops_cooling_latch() {
 
     // Simulate a STOP having latched cooldown: set the latch directly via
     // the field-touchable path the production STOP uses. EmergencyStop arms
-    // the SAFETY latch (which PREHEAT must not clear). Use a plain STOP via
-    // the Artisan `Stop` handler so `cooling_active = true` and the safety
-    // latch stays cleared.
+    // the SAFETY latch. Use the Artisan `Stop` handler (`PID;OFF`) so
+    // `cooling_active = true` and the safety latch is cleared.
     let r = ctrl.process_artisan_command(ArtisanCommand::Stop);
     assert!(r.is_ok());
     // The field is private; assert through the observable effect: a
@@ -982,7 +1237,7 @@ fn off_start_preserves_fan_profile() {
 fn pid_channel_1_does_not_trigger_legacy_ror() {
     // With `PID;CHAN;1` (ET as PV), the legacy `check_rate_of_rise` consumes
     // `status.derivative_rate` — which `refresh_filtered_derivative` feeds
-    // from the ACTIVE PV (ET). The 0.5 °C/s threshold calibrated for the
+    // from the ACTIVE PV (ET). The 0.75 °C/s threshold calibrated for the
     // sluggish BT must not abort a healthy roast ~1 s into Heating.
     // Reproduce: CHAN;1, ET climbing ~1 °C/s for 5 ticks in Heating → no
     // emergency. The BT-only `check_bt_rate` guard (fed by
@@ -1021,12 +1276,12 @@ fn pid_channel_1_does_not_trigger_legacy_ror() {
     }
 }
 
-// ── START/PREHEAT recover from the STOP latch ─────────
+// ── START/PREHEAT require PID;OFF after the STOP latch ─────────
 
 #[test]
-fn start_after_stop_recovers_to_heating() {
-    // `STOP` (→ EmergencyStop) arms the emergency latch. START is the
-    // operator's deliberate re-energize: it must un-latch and start the roast.
+fn start_after_stop_requires_pid_off_recovery() {
+    // `STOP` (→ EmergencyStop) arms the emergency latch. S2: START must NOT
+    // clear it; only `PID;OFF` (→ ArtisanCommand::Stop) recovers.
     let mut ctrl = make_control();
     let r = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
     assert!(r.is_ok(), "STOP path must arm the latch");
@@ -1035,36 +1290,58 @@ fn start_after_stop_recovers_to_heating() {
     assert_eq!(ctrl.get_state(), RoasterState::Error);
 
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
-    assert!(r.is_ok(), "START after STOP must be accepted: {:?}", r);
-    assert_eq!(
-        ctrl.get_state(),
-        RoasterState::Heating,
-        "START after STOP must recover to a running roast"
-    );
     assert!(
-        !ctrl.safety().is_emergency_active(),
-        "P3: START must clear the emergency latch"
+        matches!(
+            r,
+            Err(RoasterError::InvalidState {
+                source: Some("fault_condition_active")
+            })
+        ),
+        "START must be rejected while latched: {:?}",
+        r
     );
-    assert!(
-        !ctrl.get_status().fault_condition,
-        "P3: START must clear fault_condition"
-    );
+    assert!(ctrl.safety().is_emergency_active());
+
+    // `PID;OFF` is the sanctioned recovery...
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    assert!(!ctrl.safety().is_emergency_active());
+    assert!(!ctrl.get_status().fault_condition);
+
+    // ...and START then begins a fresh roast.
+    let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert!(r.is_ok(), "START after PID;OFF must be accepted: {:?}", r);
+    assert_eq!(ctrl.get_state(), RoasterState::Heating);
     assert!(
         ctrl.profile_start_time.is_some(),
-        "P3: recovered roast must have a profile clock"
+        "recovered roast must have a profile clock"
     );
 }
 
 #[test]
-fn preheat_after_stop_recovers() {
-    // PREHEAT is likewise a deliberate re-energize and must recover from a
-    // latched STOP.
+fn preheat_after_stop_requires_pid_off_recovery() {
+    // S2: PREHEAT is likewise not a recovery path.
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
     assert!(ctrl.safety().is_emergency_active());
 
     let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
-    assert!(r.is_ok(), "PREHEAT after STOP must be accepted: {:?}", r);
+    assert!(
+        matches!(
+            r,
+            Err(RoasterError::InvalidState {
+                source: Some("fault_condition_active")
+            })
+        ),
+        "PREHEAT must be rejected while latched: {:?}",
+        r
+    );
+    assert!(ctrl.safety().is_emergency_active());
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(r.is_ok(), "PREHEAT after PID;OFF must be accepted: {:?}", r);
     assert_eq!(ctrl.get_state(), RoasterState::Preheating);
     assert!(!ctrl.safety().is_emergency_active());
     assert!(!ctrl.get_status().fault_condition);
@@ -1076,8 +1353,8 @@ fn preheat_after_stop_recovers() {
 fn pid_sv_in_idle_energizes_with_ror_guard() {
     // `PID;SV`/`SETTARGET` from Idle enables the PID (state stays Idle) and
     // the heater heats toward the setpoint. The guard arms on
-    // (Idle && pid_enabled && heater_energized): BT climbing > 0.5 °C/s for 3
-    // ticks → emergency shutdown.
+    // (Idle && pid_enabled && heater_energized): BT climbing at 1.6 °C/s
+    // (hard band, > 1.0 °C/s) for 3 ticks → emergency shutdown.
     let mut ctrl = make_control();
     let r = ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0));
     assert!(r.is_ok());
@@ -1096,8 +1373,8 @@ fn pid_sv_in_idle_energizes_with_ror_guard() {
     );
 
     // BT climbs ~1.6 °C/s (0.5 °C per 310 ms tick) toward the target.
-    // After the EMA filter warms up, the derivative exceeds 0.5 °C/s for
-    // 3 consecutive ticks → the extended guard must abort.
+    // After the EMA filter warms up, the derivative exceeds the hard band
+    // (> 1.0 °C/s) for 3 consecutive ticks → the guard must abort.
     let mut bt = 150.5;
     let mut now = Instant::from_millis(60_310);
     for _ in 0..6 {
@@ -1108,14 +1385,14 @@ fn pid_sv_in_idle_energizes_with_ror_guard() {
     }
     assert!(
         ctrl.safety().is_emergency_active(),
-        "P4: unsupervised PID;SV heater in Idle with BT rising >0.5 °C/s must abort"
+        "P4: unsupervised PID;SV heater in Idle with BT rising at 1.6 °C/s must abort"
     );
     assert_eq!(ctrl.get_state(), RoasterState::Error);
 }
 
 #[test]
 fn pid_sv_in_idle_does_not_abort_on_healthy_bt() {
-    // Regression guard for the Idle extension: a healthy BT drift (< 0.5 °C/s)
+    // Regression guard for the Idle extension: a healthy BT drift (< 0.75 °C/s)
     // under PID;SV from Idle must NOT trip the guard.
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0));
@@ -1129,12 +1406,12 @@ fn pid_sv_in_idle_does_not_abort_on_healthy_bt() {
     for _ in 0..8 {
         ctrl.update_temperatures(bt, 120.0, now).unwrap();
         let _ = ctrl.update_control(now);
-        bt += 0.1; // ~0.32 °C/s — comfortably below the 0.5 °C/s limit
+        bt += 0.1; // ~0.32 °C/s — comfortably below the 0.75 °C/s limit
         now = Instant::from_millis(now.as_millis() + 310);
     }
     assert!(
         !ctrl.safety().is_emergency_active(),
-        "P4: a healthy <0.5 °C/s drift under PID;SV in Idle must not abort"
+        "P4: a healthy <0.75 °C/s drift under PID;SV in Idle must not abort"
     );
     assert_ne!(ctrl.get_state(), RoasterState::Error);
 }
@@ -1257,7 +1534,7 @@ fn probe_stuck_detector_does_not_fire_on_moving_bt() {
 fn probe_stuck_does_not_fire_when_regulating_near_target() {
     // A healthy roast in steady state holds BT nearly flat BY DESIGN (the
     // PID's job), and on a cold ambient / big drum the equilibrium duty
-    // can sit at or above PROBE_STUCK_HEATER_MIN_PCT. The detector must
+    // can sit at or above 50 %. The detector must
     // disarm within PROBE_STUCK_TARGET_MARGIN_C of the setpoint —
     // otherwise a stable roast at ≥50 % duty trips a FALSE "Probe stuck"
     // emergency.
@@ -1275,7 +1552,7 @@ fn probe_stuck_does_not_fire_when_regulating_near_target() {
     let _ = ctrl.update_control(t0);
     assert!(
         ctrl.get_status().ssr_output >= 50.0,
-        "test precondition: steady-state duty must be ≥ PROBE_STUCK_HEATER_MIN_PCT \
+        "test precondition: steady-state duty must be ≥ 50 % \
              (got {:.1}%)",
         ctrl.get_status().ssr_output
     );
@@ -1366,6 +1643,446 @@ fn start_resets_heat_session_clock() {
     assert!(ctrl.profile_start_time.is_some());
 }
 
+// ── AUDIT 2026-09-25 (BUG 1): PREHEAT during an active roast is ignored ──
+
+#[test]
+fn preheat_during_active_roast_is_ignored() {
+    // A PREHEAT issued while a roast is actually active (Heating/Stable)
+    // must be IGNORED exactly like START. Without the gate the state
+    // degraded to `Preheating` mid-roast with the heater energized,
+    // silently disarming the RoR guard, the MAX_ROAST_TIME budget and
+    // charge detection while the host saw a plain Ok.
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0))
+        .expect("set target");
+    ctrl.process_artisan_command(ArtisanCommand::StartRoast)
+        .expect("start roast");
+    assert_eq!(ctrl.get_state(), RoasterState::Heating);
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(r.is_ok(), "ignored PREHEAT must not surface an error");
+    assert_eq!(
+        ctrl.get_state(),
+        RoasterState::Heating,
+        "PREHEAT mid-roast must not degrade the FSM out of Heating"
+    );
+    // The roast must stay fully armed: PID still enabled toward the START
+    // target (DEFAULT_TARGET_TEMP when no profile was loaded — H12 only
+    // preserves a pre-set target when coming from Preheating), no fault
+    // raised, clock still anchored.
+    let s = ctrl.get_status();
+    assert!(s.pid_enabled, "PID must stay enabled after ignored PREHEAT");
+    assert!(!s.fault_condition);
+    assert_eq!(
+        s.target_temp,
+        crate::config::constants::DEFAULT_TARGET_TEMP,
+        "the roast target must be untouched (START anchored it to the default)"
+    );
+    assert!(
+        ctrl.profile_start_time.is_some(),
+        "the roast clock must stay anchored"
+    );
+}
+
+#[test]
+fn preheat_from_idle_still_transitions_after_gate() {
+    // The gate only covers Heating/Stable: the documented preheat flow from
+    // Idle must still transition to Preheating.
+    let mut ctrl = make_control();
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(r.is_ok());
+    assert_eq!(ctrl.get_state(), RoasterState::Preheating);
+}
+
+#[test]
+fn preheat_from_error_state_requires_pid_off() {
+    // S2: a latched device is in `Error`; PREHEAT must be rejected there and
+    // only work after the explicit `PID;OFF` recovery.
+    let mut ctrl = make_control();
+    let _ = ctrl.emergency_shutdown("test latch");
+    assert_eq!(ctrl.get_state(), RoasterState::Error);
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(
+        r.is_err(),
+        "PREHEAT must be rejected while latched: {:?}",
+        r
+    );
+    assert_eq!(ctrl.get_state(), RoasterState::Error);
+    assert!(ctrl.safety().is_emergency_active());
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF recovery");
+    let r = ctrl.process_artisan_command(ArtisanCommand::Preheat(180.0));
+    assert!(r.is_ok());
+    assert_eq!(ctrl.get_state(), RoasterState::Preheating);
+    assert!(!ctrl.safety().is_emergency_active());
+}
+
+// ── AUDIT 2026-09-25 (BUG 2): manual session during Preheating keeps the
+// MAX_MANUAL_HEAT_SESSION_SECS budget ──────────────────────────────────────
+
+#[test]
+fn manual_session_during_preheating_keeps_manual_time_budget() {
+    // H2 hole: `PREHEAT` → `OT1` (manual takeover; the PID is disabled but
+    // the state STAYS `Preheating`) used to escape every time budget — the
+    // Preheating exemption was written for PID preheats, not manual
+    // sessions. The manual cap must apply, matching the same session
+    // started from Idle.
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::Preheat(200.0))
+        .expect("preheat");
+    ctrl.process_artisan_command(ArtisanCommand::SetHeater(50))
+        .expect("manual takeover");
+    assert_eq!(ctrl.get_state(), RoasterState::Preheating);
+    assert!(!ctrl.get_status().pid_enabled, "manual mode after OT1");
+
+    let t0 = Instant::from_millis(1_000_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(25.0, 25.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    // Second tick so the heat-session clock sees the applied heater output.
+    let t1 = Instant::from_millis(1_000_310);
+    ctrl.status_mut().last_command_received_at_ms = t1.as_millis();
+    ctrl.update_temperatures(25.5, 25.5, t1).unwrap();
+    let _ = ctrl.update_control(t1);
+    assert!(
+        ctrl.get_status().ssr_output > 0.0,
+        "test precondition: manual heater energized"
+    );
+    assert!(
+        ctrl.heat_session_start.is_some(),
+        "test precondition: the heat-session clock is armed"
+    );
+
+    // Tick at a timestamp implying ≥ 90 minutes of manual session time
+    // (BT moves +2 °C across the gap so the probe-stuck detector stays
+    // disarmed and only the time budget can trip).
+    let t_far = Instant::from_millis(1_000_000 + 5_500_000);
+    ctrl.status_mut().last_command_received_at_ms = t_far.as_millis();
+    ctrl.update_temperatures(27.5, 27.5, t_far).unwrap();
+    let r = ctrl.update_control(t_far);
+
+    assert!(
+        r.is_err(),
+        "a manual session during Preheating must keep the manual budget"
+    );
+    assert!(
+        ctrl.safety().is_emergency_active(),
+        "MAX_MANUAL_HEAT_SESSION_SECS must latch a manual mid-preheat session"
+    );
+    assert_eq!(ctrl.get_state(), RoasterState::Error);
+}
+
+#[test]
+fn pid_preheat_session_still_exempt_from_time_budget() {
+    // Contrast for BUG 2: the exemption stays for a firmware-PID preheat
+    // (the documented big-drum case). The tick is driven past BOTH caps
+    // (1800 s roast, 5400 s manual) — if `pid_preheating` were wrongly
+    // false the manual budget would latch here, so this test pins the
+    // exemption at its boundary. Complements
+    // `preheat_does_not_count_toward_max_roast_time` (P6).
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::Preheat(200.0))
+        .expect("preheat");
+    assert!(ctrl.get_status().pid_enabled);
+
+    let t0 = Instant::from_millis(1_000_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(25.0, 25.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let t1 = Instant::from_millis(1_000_310);
+    ctrl.status_mut().last_command_received_at_ms = t1.as_millis();
+    ctrl.update_temperatures(25.5, 25.5, t1).unwrap();
+    let _ = ctrl.update_control(t1);
+    assert!(
+        ctrl.get_status().ssr_output > 0.0,
+        "test precondition: PID preheat heater energized"
+    );
+
+    let t_far = Instant::from_millis(1_000_000 + 5_500_000); // +5500 s > BOTH caps
+    ctrl.status_mut().last_command_received_at_ms = t_far.as_millis();
+    ctrl.update_temperatures(27.5, 27.5, t_far).unwrap();
+    let _ = ctrl.update_control(t_far);
+
+    assert!(
+        !ctrl.safety().is_emergency_active(),
+        "a firmware-PID preheat must stay exempt from the time budgets"
+    );
+    assert_eq!(ctrl.get_state(), RoasterState::Preheating);
+}
+
+// ── H2: manual sessions get the 90-min cap, named roasts keep 30 min ──
+
+#[test]
+fn manual_session_does_not_trip_at_30min_but_trips_at_90() {
+    // H2: a manual (OT1-driven, no START) session must survive a standard
+    // drum preheat + roast (31 min here) and only trip at the 90-min
+    // manual-session cap.
+    use crate::config::constants::MAX_MANUAL_HEAT_SESSION_SECS;
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(80));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetFan(40));
+
+    let t0 = Instant::from_millis(6_000_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(150.0, 200.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let t1 = Instant::from_millis(6_000_310);
+    ctrl.status_mut().last_command_received_at_ms = t1.as_millis();
+    ctrl.update_temperatures(151.0, 200.0, t1).unwrap();
+    let _ = ctrl.update_control(t1);
+    assert!(
+        ctrl.get_status().ssr_output > 0.0,
+        "test precondition: manual heater must be energized"
+    );
+    assert!(ctrl.profile_start_time.is_none());
+
+    // 31 min of manual heat — past the OLD 30-min trip, must survive now.
+    ctrl.heat_session_start = Some(Instant::from_millis(t1.as_millis() - 31 * 60 * 1000));
+    let t2 = Instant::from_millis(t1.as_millis() + 310);
+    ctrl.status_mut().last_command_received_at_ms = t2.as_millis();
+    ctrl.update_temperatures(152.0, 200.0, t2).unwrap();
+    let _ = ctrl.update_control(t2);
+    assert!(
+        !ctrl.safety().is_emergency_active(),
+        "H2: a 31-min manual session must NOT trip the 30-min roast budget"
+    );
+
+    // 91 min of manual heat — past the 90-min session cap, must trip.
+    ctrl.heat_session_start = Some(Instant::from_millis(
+        t2.as_millis() - (MAX_MANUAL_HEAT_SESSION_SECS as u64 + 60) * 1000,
+    ));
+    let t3 = Instant::from_millis(t2.as_millis() + 310);
+    ctrl.status_mut().last_command_received_at_ms = t3.as_millis();
+    ctrl.update_temperatures(153.0, 200.0, t3).unwrap();
+    let _ = ctrl.update_control(t3);
+    assert!(
+        ctrl.safety().is_emergency_active(),
+        "H2: a 91-min manual session must trip the manual-session cap"
+    );
+    assert_eq!(ctrl.get_state(), RoasterState::Error);
+}
+
+// ── H6: RoR guard follows firmware control, not roast state ──
+
+#[test]
+fn ror_guard_disarmed_after_start_then_manual_sliders() {
+    // H6: START (as a "begin" button) then OT1 sliders — state stays
+    // Heating with artisan_control=true, so the firmware-PID RoR guard
+    // must stay disarmed: a 0.9 °C/s soft-band ramp must NOT trip.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(80));
+    assert_eq!(ctrl.get_state(), RoasterState::Heating);
+    assert!(ctrl.get_status().artisan_control);
+
+    let t0 = Instant::from_millis(800_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(100.0, 220.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let mut bt = 100.0;
+    let mut now = Instant::from_millis(800_310);
+    for _ in 0..16 {
+        bt += 0.28; // ~0.9 °C/s — inside the soft band
+        ctrl.update_temperatures(bt, 220.0, now).unwrap();
+        let _ = ctrl.update_control(now);
+        now = Instant::from_millis(now.as_millis() + 310);
+    }
+    assert!(
+        !ctrl.safety().is_emergency_active(),
+        "H6: START+OT1 manual driving must keep the RoR guard disarmed"
+    );
+}
+
+#[test]
+fn ror_guard_armed_in_pure_firmware_pid() {
+    // Control: the same ramp under pure firmware PID (START, no sliders)
+    // keeps the guard armed and must trip on a sustained soft-band climb.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert!(!ctrl.get_status().artisan_control);
+
+    let t0 = Instant::from_millis(900_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(100.0, 220.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let mut bt = 100.0;
+    let mut now = Instant::from_millis(900_310);
+    for _ in 0..24 {
+        bt += 0.28; // ~0.9 °C/s — inside the soft band
+        ctrl.update_temperatures(bt, 220.0, now).unwrap();
+        let _ = ctrl.update_control(now);
+        now = Instant::from_millis(now.as_millis() + 310);
+    }
+    assert!(
+        ctrl.safety().is_emergency_active(),
+        "H6-control: sustained soft-band climb in firmware PID must trip"
+    );
+}
+
+// ── H8: hot manual equilibrium is not a stuck probe ──
+
+#[test]
+fn manual_hot_equilibrium_hold_does_not_latch_probe_stuck() {
+    // H8: OT1 hold with BT flat at 180 °C next to ET 210 °C (thermal
+    // equilibrium between batches) must NOT latch, even past 300 s.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(35));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetFan(40));
+
+    let t0 = Instant::from_millis(1_000_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(180.0, 210.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+
+    let t1 = Instant::from_millis(
+        1_000_000 + crate::config::constants::PROBE_STUCK_MANUAL_LATCH_SECS * 1000 + 1000,
+    );
+    ctrl.status_mut().last_command_received_at_ms = t1.as_millis();
+    ctrl.update_temperatures(180.0, 210.0, t1).unwrap();
+    let _ = ctrl.update_control(t1);
+
+    assert!(
+        !ctrl.safety().is_emergency_active(),
+        "H8: a hot manual equilibrium hold must NOT latch probe-stuck"
+    );
+}
+
+#[test]
+fn manual_cold_flat_hold_still_latches_probe_stuck() {
+    // The classic short signature (cold flat BT far from ET) still latches:
+    // the H8 exemption only covers hot plausible holds.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(35));
+
+    let t0 = Instant::from_millis(1_100_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(25.0, 210.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+
+    let t1 = Instant::from_millis(
+        1_100_000 + crate::config::constants::PROBE_STUCK_MANUAL_LATCH_SECS * 1000 + 1000,
+    );
+    ctrl.status_mut().last_command_received_at_ms = t1.as_millis();
+    ctrl.update_temperatures(25.0, 210.0, t1).unwrap();
+    let _ = ctrl.update_control(t1);
+
+    assert!(
+        ctrl.safety().is_emergency_active(),
+        "H8-control: a cold flat BT far from ET must still latch"
+    );
+}
+
+// ── H3: a manual next batch reclaims the fan from the cooldown latch ──
+
+#[test]
+fn manual_batch_after_pid_off_keeps_operator_fan() {
+    // H3: after PID;OFF, a manual next batch on a hot drum must follow the
+    // commanded fan — not stay pinned at the cooldown 100 %.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(60));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetFan(40));
+    let t0 = Instant::from_millis(3_000_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(190.0, 200.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+
+    let _ = ctrl.process_artisan_command(ArtisanCommand::Stop); // PID;OFF
+                                                                // Next batch, drum still hot (BT > 60 °C).
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(60));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetFan(40));
+    let t1 = Instant::from_millis(3_030_000);
+    ctrl.status_mut().last_command_received_at_ms = t1.as_millis();
+    ctrl.update_temperatures(191.0, 200.0, t1).unwrap();
+    let _ = ctrl.update_control(t1);
+
+    let st = ctrl.get_status();
+    assert_eq!(
+        st.fan_output, 40.0,
+        "H3: operator fan must win over the cooldown latch on a new batch"
+    );
+    assert!(st.ssr_output > 0.0);
+}
+
+#[test]
+fn sliders_after_stop_then_pid_off_recovery_keep_operator_fan() {
+    // H3b: STOP (wire EmergencyStop) → OT1 rejected → PID;OFF recovery →
+    // sliders must drive the fan again.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(60));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
+    assert!(
+        ctrl.process_artisan_command(ArtisanCommand::SetHeater(60))
+            .is_err(),
+        "OT1 while latched must be rejected"
+    );
+    let _ = ctrl.process_artisan_command(ArtisanCommand::Stop); // PID;OFF recovery
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(60));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetFan(30));
+    let t = Instant::from_millis(3_100_000);
+    ctrl.status_mut().last_command_received_at_ms = t.as_millis();
+    ctrl.update_temperatures(190.0, 200.0, t).unwrap();
+    let _ = ctrl.update_control(t);
+
+    assert_eq!(
+        ctrl.get_status().fan_output,
+        30.0,
+        "H3b: operator fan must win after STOP → PID;OFF → sliders"
+    );
+}
+
+// ── H12: START without a profile inherits the PREHEAT target ──
+
+#[test]
+fn start_without_profile_keeps_preheat_target() {
+    // H12: PREHEAT 200 → START (no profile) must keep regulating 200 °C,
+    // not jump to the 225 °C default.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::Preheat(200.0));
+    assert_eq!(ctrl.get_status().target_temp, 200.0);
+
+    let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert_eq!(
+        ctrl.get_status().target_temp,
+        200.0,
+        "H12: START without a profile must inherit the PREHEAT target"
+    );
+    assert_eq!(ctrl.get_state(), RoasterState::Heating);
+}
+
+#[test]
+fn start_without_profile_or_preheat_uses_default_target() {
+    // Without a preheat context the default still applies.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    assert_eq!(
+        ctrl.get_status().target_temp,
+        crate::config::constants::DEFAULT_TARGET_TEMP
+    );
+}
+
+// ── H14: REG never clears or bypasses the latch ──
+
+#[test]
+fn run_regression_rejected_while_latched() {
+    // BUG-2d-1 (audit 2026-10-16): the trigger is signaled inside
+    // `handle_run_regression` (under the roaster mutex), so the command-path
+    // latch gate is the ONLY thing that keeps `REG` from reaching the runner
+    // while armed — it must reject before the handler body runs.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::EmergencyStop);
+    assert!(ctrl.safety().is_emergency_active());
+
+    let r = ctrl.process_artisan_command(ArtisanCommand::RunRegression);
+    assert!(
+        r.is_err(),
+        "H14: REG while latched must be rejected, got {:?}",
+        r
+    );
+    assert!(ctrl.safety().is_emergency_active());
+}
+
 // ── #CHARGE fires on a realistic 2.26 °C/s drop ──────
 
 #[test]
@@ -1405,15 +2122,17 @@ fn start_clears_charge_state() {
     // (idempotent with the `stop_streaming` reset on STOP/OFF).
     let mut ctrl = make_control();
     // Simulate a previous roast in which charge was detected.
-    ctrl.charge_detected = true;
-    ctrl.charge_time = Some(Instant::from_millis(100));
+    ctrl.batch.charge_detected = true;
+    ctrl.batch.charge_time = Some(Instant::from_millis(100));
     ctrl.status_mut().charge_detected = true;
 
     let r = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
     assert!(r.is_ok());
     assert_eq!(ctrl.get_state(), RoasterState::Heating);
     assert!(
-        !ctrl.charge_detected && ctrl.charge_time.is_none() && !ctrl.get_status().charge_detected,
+        !ctrl.batch.charge_detected
+            && ctrl.batch.charge_time.is_none()
+            && !ctrl.get_status().charge_detected,
         "P11: START must clear the charge-detection state for the next batch"
     );
 }
@@ -1580,4 +2299,254 @@ fn artisan_stop_fan_success_returns_ok() {
         100.0,
         "B-H: successful fan write must publish 100 %"
     );
+}
+
+// ── AUDIT 2026-09-25 (BUG 3): honest `ssr_output` when the heater-off
+// write fails on a STOP path ────────────────────────────────────────────────
+
+/// Heater stub that accepts every energizing write but REFUSES every
+/// off-write (`set_power(0.0)` fails, all retries) — simulates an SSR whose
+/// physical state is stuck ON / unknown. The `Heater` trait needs no shared
+/// counter here: the failure condition is the duty value itself.
+struct StuckOnHeater;
+
+impl Heater for StuckOnHeater {
+    fn set_power(&mut self, duty: f32) -> Result<(), RoasterError> {
+        if duty <= 0.0 {
+            Err(RoasterError::HardwareError {
+                source: Some("test_heater_stuck_on"),
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn get_status(&self) -> SsrHardwareStatus {
+        SsrHardwareStatus::Available
+    }
+}
+
+fn make_control_with_heater(heater: Box<dyn Heater + Send>) -> RoasterControl {
+    let fan = Box::new(StubFan::new());
+    RoasterControl::new(heater, fan, SensorConversionHub::new()).expect("test control should build")
+}
+
+/// Energize the heater and return the duty the SSR latched.
+fn energize_and_duty(ctrl: &mut RoasterControl) -> f32 {
+    ctrl.process_artisan_command(ArtisanCommand::SetHeater(60))
+        .expect("energize write must succeed");
+    let duty = ctrl.get_status().ssr_output;
+    assert!(duty > 0.0, "test precondition: heater energized");
+    duty
+}
+
+#[test]
+fn internal_trap_keeps_honest_duty_when_heater_off_fails() {
+    // Control case pinning the EXISTING contract: the internal trap
+    // (`emergency_shutdown`) deliberately keeps the last duty on the wire
+    // when the off-write fails — `ssr_hardware_status = Error` is the
+    // honest signal (see `ActuatorController::emergency_shutdown`).
+    let mut ctrl = make_control_with_heater(Box::new(StuckOnHeater));
+    let duty = energize_and_duty(&mut ctrl);
+
+    let _ = ctrl.emergency_shutdown("test internal trap");
+    let s = ctrl.get_status();
+    assert_eq!(s.ssr_hardware_status, SsrHardwareStatus::Error);
+    assert_eq!(
+        s.ssr_output, duty,
+        "internal trap must keep the honest duty on a failed off-write"
+    );
+}
+
+#[test]
+fn emergency_stop_keeps_honest_duty_when_heater_off_fails() {
+    // BUG 3: with every off-write failing, the operator STOP path must NOT
+    // publish `ssr_output = 0.0` — the heater's last duty is physical truth
+    // and the supervision gates (comms-idle / MAX_ROAST_TIME) key on a
+    // non-zero duty. The STOP path must match the internal-trap contract.
+    let mut ctrl = make_control_with_heater(Box::new(StuckOnHeater));
+    let duty = energize_and_duty(&mut ctrl);
+
+    ctrl.process_artisan_command(ArtisanCommand::EmergencyStop)
+        .expect("STOP is Ok when the fan reaches 100 %");
+    let s = ctrl.get_status();
+    assert_eq!(s.ssr_hardware_status, SsrHardwareStatus::Error);
+    assert_eq!(
+        s.ssr_output, duty,
+        "STOP must keep the honest duty on a failed off-write (not 0.0)"
+    );
+
+    // The next control tick escalates: the cleared manual state forces a
+    // 0 % write, which fails the same way → "Heater control failure"
+    // emergency latches, still with the honest duty preserved.
+    let t0 = Instant::from_millis(50_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(30.0, 30.0, t0).unwrap();
+    let r = ctrl.update_control(t0);
+    assert!(r.is_err(), "the failed 0 % write must escalate");
+    assert!(ctrl.safety().is_emergency_active());
+    assert_eq!(
+        ctrl.get_status().ssr_output,
+        duty,
+        "the escalation latch must keep the honest duty"
+    );
+}
+
+#[test]
+fn pid_off_keeps_honest_duty_when_heater_off_fails() {
+    // BUG 3, PID;OFF path: `ArtisanCommand::Stop` → `handle_stop` →
+    // `stop_streaming` must publish 0 % ONLY after a successful off-write.
+    // With the stuck heater the duty stays honest; the following tick
+    // escalates to the "Heater control failure" emergency.
+    let mut ctrl = make_control_with_heater(Box::new(StuckOnHeater));
+    let duty = energize_and_duty(&mut ctrl);
+
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF is Ok when the fan write succeeds");
+    assert_eq!(
+        ctrl.get_status().ssr_output,
+        duty,
+        "PID;OFF must keep the honest duty on a failed off-write"
+    );
+
+    let t0 = Instant::from_millis(50_000);
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(30.0, 30.0, t0).unwrap();
+    let r = ctrl.update_control(t0);
+    assert!(r.is_err(), "the failed 0 % write must escalate");
+    assert!(ctrl.safety().is_emergency_active());
+    assert_eq!(ctrl.get_status().ssr_output, duty, "duty stays honest");
+}
+
+#[test]
+fn stop_paths_zero_duty_when_heater_off_succeeds() {
+    // Control case: with a healthy heater every STOP path still publishes
+    // 0 % (the zero moved from `dispatch.stop_streaming` to the callers —
+    // the success path must be byte-identical with the old behaviour).
+    let mut ctrl = make_control();
+    let duty = energize_and_duty(&mut ctrl);
+    assert!(duty > 0.0);
+
+    // PID;OFF (Stop → handle_stop → stop_streaming)
+    ctrl.process_artisan_command(ArtisanCommand::Stop)
+        .expect("PID;OFF succeeds with a healthy heater");
+    assert_eq!(
+        ctrl.get_status().ssr_output,
+        0.0,
+        "successful off-write must publish 0 %"
+    );
+
+    // EmergencyStop (STOP → handle_emergency_stop)
+    let mut ctrl2 = make_control();
+    energize_and_duty(&mut ctrl2);
+    ctrl2
+        .process_artisan_command(ArtisanCommand::EmergencyStop)
+        .expect("STOP succeeds with a healthy heater");
+    assert_eq!(
+        ctrl2.get_status().ssr_output,
+        0.0,
+        "successful off-write must publish 0 %"
+    );
+}
+
+// ── R0: guard_arming table ──
+
+#[test]
+fn guard_arming_table_idle_manual() {
+    // Idle + OT1 60, 1 tick: manual heat session.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(60));
+    let t0 = Instant::now();
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(150.0, 180.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let heater_energized = ctrl.get_status().ssr_output > 0.0;
+    assert!(heater_energized);
+    let pv = ctrl.get_status().bean_temp;
+    let arming = ctrl.guard_arming(heater_energized, pv);
+    assert!(arming.comms_idle);
+    let (anchor, limit) = arming
+        .time_budget
+        .expect("manual session must arm time budget");
+    assert_eq!(
+        limit,
+        crate::config::constants::MAX_MANUAL_HEAT_SESSION_SECS
+    );
+    assert_eq!(Some(anchor), ctrl.heat_session_start);
+    assert!(!arming.ror);
+    // R2: BT 150 hot with ET 180 flat since the anchor → equilibrium exempt,
+    // but the detector stays armed (it re-anchors the clock instead).
+    assert!(arming.probe_stuck_mode);
+    assert!(arming.probe_stuck_equilibrium_exempt);
+}
+
+#[test]
+fn guard_arming_table_heating_fw_pid() {
+    // Heating after START (firmware PID in control).
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::StartRoast);
+    let t0 = Instant::now();
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(180.0, 220.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let heater_energized = ctrl.get_status().ssr_output > 0.0;
+    let pv = ctrl.get_status().bean_temp;
+    let arming = ctrl.guard_arming(heater_energized, pv);
+    assert!(arming.comms_idle);
+    assert!(arming.ror, "Heating under FW-PID must arm RoR");
+    let (_, limit) = arming.time_budget.expect("Heating must arm time budget");
+    assert_eq!(limit, crate::config::constants::MAX_ROAST_TIME_SECS);
+}
+
+#[test]
+fn guard_arming_table_preheat_pid_exempt() {
+    // PREHEAT under firmware PID with heater on: exempt from time budget, RoR off.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::Preheat(200.0));
+    let t0 = Instant::now();
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(150.0, 170.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let heater_energized = ctrl.get_status().ssr_output > 0.0;
+    assert!(heater_energized, "PREHEAT must energize heater");
+    let pv = ctrl.get_status().bean_temp;
+    let arming = ctrl.guard_arming(heater_energized, pv);
+    assert!(arming.comms_idle);
+    assert!(
+        arming.time_budget.is_none(),
+        "PID preheating must be exempt from the time cap"
+    );
+    assert!(!arming.ror);
+}
+
+#[test]
+fn guard_arming_table_preheat_manual_takeover_keeps_budget() {
+    // BUG 2: PREHEAT + OT1 takeover stays a manual session with the 90 min cap.
+    let mut ctrl = make_control();
+    let _ = ctrl.process_artisan_command(ArtisanCommand::Preheat(200.0));
+    let _ = ctrl.process_artisan_command(ArtisanCommand::SetHeater(50));
+    let t0 = Instant::now();
+    ctrl.status_mut().last_command_received_at_ms = t0.as_millis();
+    ctrl.update_temperatures(150.0, 170.0, t0).unwrap();
+    let _ = ctrl.update_control(t0);
+    let heater_energized = ctrl.get_status().ssr_output > 0.0;
+    assert!(heater_energized);
+    let pv = ctrl.get_status().bean_temp;
+    let arming = ctrl.guard_arming(heater_energized, pv);
+    let (_, limit) = arming
+        .time_budget
+        .expect("manual takeover mid-preheat must keep the manual budget");
+    assert_eq!(
+        limit,
+        crate::config::constants::MAX_MANUAL_HEAT_SESSION_SECS
+    );
+}
+
+#[test]
+fn guard_arming_table_idle_no_heat_all_off() {
+    let ctrl = make_control();
+    let arming = ctrl.guard_arming(false, 25.0);
+    assert!(!arming.comms_idle);
+    assert!(arming.time_budget.is_none());
+    assert!(!arming.ror);
 }

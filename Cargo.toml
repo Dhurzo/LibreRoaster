@@ -1,7 +1,7 @@
 [package]
 edition      = "2021"
 name         = "libreroaster"
-rust-version = "1.88"
+rust-version = "1.95"
 version      = "0.0.1-alpha"
 description  = "OpenSource Coffee Bean Roaster compatible with Artisan+"
 authors      = ["Juan Ángel López"]
@@ -45,7 +45,21 @@ instrumentation = []
 async-lock-depth-metrics = []
 embedded = []
 simulated-sensors = []
-no-heat-sense = []
+# F5: attach the heater/fan-driven ThermalPlant instead of a time-only curve.
+# The plant starts at ambient and reacts to the real control-loop output, so
+# the simulation can validate PID/actuator behaviour without hardware.
+simulated-plant = ["simulated-sensors"]
+simulated-typical-roast = ["simulated-sensors"]
+# F4: real public bean-probe curve (Zenodo 21383046, medium roast) for Artisan
+# end-to-end tests. Mutually exclusive with `simulated-typical-roast`; the
+# crate-level `compile_error!` in src/lib.rs enforces the choice.
+simulated-web-medium-roast = ["simulated-sensors"]
+# H4: heat-source current-sense on GPIO1 is OPT-IN. The default build does
+# NOT interpret GPIO1, so boards without the sense circuit heat normally.
+# Enable `heat-sense` only with a validated stretched-pulse circuit (see
+# docs/HARDWARE.md §8): an unstretched AC optocoupler aliases with the 5 Hz
+# PWM and trips the safety latch on every roast.
+heat-sense = []
 # Bug V2-6: `regression` no longer pulls `embedded-hal-mock` (a std-only
 # crate) into the embedded build — that broke `riscv32 + regression` (the
 # `void` transitive dep wanted std, cascading into 14 errors). The
@@ -66,7 +80,7 @@ required-features = ["embedded"]
 heapless         = "0.9.2"
 embedded-hal     = "1.0.0"
 embedded-hal-02 = { package = "embedded-hal", version = "0.2.7", optional = true }
-embedded-hal-bus = "0.2.0"
+embedded-hal-bus = "0.3.0"
 embedded-io       = "0.6.1"
 embedded-io-async = "0.6.1"
 embassy-time     = "0.5.0"
@@ -75,8 +89,8 @@ embassy-time-driver = { version = "0.2.1", features = ["tick-hz-1_000_000"] }
 critical-section = "1.2.0"
 static_cell = "2.1.1"
 log              = "0.4.27"
-embassy-sync     = "0.6.1"
-embassy-executor = { version = "0.9.1", features = ["log"] }
+embassy-sync     = "0.7.2"
+embassy-executor = { version = "0.10.0", features = ["log"] }
 portable-atomic = "1.13"
 libm = "0.2"
 # Bug L11 (2026-07-25): `embedded-hal-mock` was an `optional = true` dep that
@@ -88,17 +102,17 @@ libm = "0.2"
 
 # ESP-specific dependencies - only for embedded target
 [target.'cfg(target_arch = "riscv32")'.dependencies]
-esp-hal = { version = "~1.0", features = ["esp32c3", "log-04", "unstable"] }
-esp32c3 = "0.31.0"
+esp-hal = { version = "~1.2", features = ["esp32c3", "log-04", "unstable"] }
+esp32c3 = "0.32.2"
 
-esp-rtos = { version = "0.2.0", features = [
+esp-rtos = { version = "0.4.0", features = [
   "embassy",
   "esp-alloc",
   "esp32c3",
   "log-04",
 ] }
 
-esp-bootloader-esp-idf = { version = "0.4.0", features = ["esp32c3", "log-04"] }
+esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32c3", "log-04"] }
 log                    = "0.4.27"
 
 esp-alloc = "0.9.0"
@@ -106,8 +120,9 @@ esp-backtrace = { version = "0.18.1", features = [
   "esp32c3",
   "panic-handler",
   "println",
+  "custom-pre-backtrace",
 ] }
-esp-println = { version = "0.16.1", features = ["esp32c3", "log-04"] }
+esp-println = { version = "0.16.1", default-features = false, features = ["esp32c3", "log-04", "uart", "critical-section"] }
 riscv-rt = { version = "0.16.0" }
 
 critical-section = "1.2.0"
@@ -119,10 +134,10 @@ critical-section = "1.2.0"
 log = "0.4.27"
 critical-section = { version = "1.2.0", features = ["std"] }
 static_cell = "2.1.1"
-embassy-sync = "0.6.1"
+embassy-sync = "0.7.2"
 futures = { version = "0.3", features = ["thread-pool"] }
 proptest = "1"
-proptest-derive = "0.5"
+proptest-derive = "0.8"
 
 [profile.dev]
 # Rust debug is too slow.

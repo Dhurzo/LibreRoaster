@@ -14,6 +14,19 @@
 use esp32c3::LEDC;
 #[cfg(target_arch = "riscv32")]
 use esp_backtrace as _;
+
+/// esp-backtrace `custom-pre-backtrace` hook: drive the SSR pin (GPIO10) LOW.
+#[cfg(target_arch = "riscv32")]
+#[no_mangle]
+pub fn custom_pre_backtrace() {
+    // SAFETY: panic path; GPIO10 is re-muxed as a plain output at LOW.
+    let p = unsafe { esp_hal::peripherals::Peripherals::steal() };
+    let _ssr = esp_hal::gpio::Output::new(
+        p.GPIO10,
+        esp_hal::gpio::Level::Low,
+        esp_hal::gpio::OutputConfig::default(),
+    );
+}
 #[cfg(target_arch = "riscv32")]
 use esp_hal::gpio::{DriveMode, Input, InputConfig, Level, Output, OutputConfig, Pull};
 #[cfg(target_arch = "riscv32")]
@@ -59,10 +72,13 @@ fn main() -> ! {
     ledc.set_global_slow_clock(LSGlobalClkSource::APBClk);
 
     let mut timer0 = ledc.timer::<LowSpeed>(timer::Number::Timer0);
+    // Production SSR topology (src/hardware/init.rs:122-128): 14-bit, 5 Hz
+    // zero-cross. (An 8-bit/1 Hz combo is unachievable from APB and the
+    // driver rejects it with timer_config_error.)
     match timer0.configure(timer::config::Config {
-        duty: timer::config::Duty::Duty8Bit,
+        duty: timer::config::Duty::Duty14Bit,
         clock_source: timer::LSClockSource::APBClk,
-        frequency: Rate::from_hz(1),
+        frequency: Rate::from_hz(5),
     }) {
         Ok(_) => {}
         Err(_) => {

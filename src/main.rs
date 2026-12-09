@@ -17,6 +17,13 @@ extern crate alloc;
 #[cfg(target_arch = "riscv32")]
 use esp_backtrace as _;
 
+/// esp-backtrace `custom-pre-backtrace` hook: cut the heater before printing.
+#[cfg(target_arch = "riscv32")]
+#[no_mangle]
+pub fn custom_pre_backtrace() {
+    libreroaster::safety::panic_guard::cut_heater_on_panic();
+}
+
 #[cfg(not(target_arch = "riscv32"))]
 fn main() {}
 
@@ -84,14 +91,20 @@ async fn enter_safe_shutdown(error: InitError) -> ! {
         // Feed the RWDT (already armed by init_hw_watchdog) so the
         // safe-shutdown blink pattern stays observable instead of the
         // ~2.2 s watchdog resetting the chip.
-        libreroaster::safety::watchdog::feed_hw_watchdog();
+        // H-2 (audit 2026-10-09): one blink cycle is 2.2 s, as long as the
+        // RWDT timeout itself — feed before EVERY wait, never once per cycle.
         for _ in 0..3 {
+            libreroaster::safety::watchdog::feed_hw_watchdog();
             led.set_low();
             embassy_time::Timer::after(embassy_time::Duration::from_millis(200)).await;
+            libreroaster::safety::watchdog::feed_hw_watchdog();
             led.set_high();
             embassy_time::Timer::after(embassy_time::Duration::from_millis(200)).await;
         }
-        embassy_time::Timer::after(embassy_time::Duration::from_secs(1)).await;
+        for _ in 0..10 {
+            libreroaster::safety::watchdog::feed_hw_watchdog();
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(100)).await;
+        }
     }
 }
 
@@ -125,10 +138,16 @@ fn run_init_or_panic<T>(result: Result<T, InitError>) -> T {
             // The RWDT is armed in init_hw_watchdog() (called before
             // builder.build()). Feed every iteration so the operator can
             // read the error blink pattern instead of the ~2.2 s watchdog
-            // resetting the chip.
+            // resetting the chip. (Not yet armed if `init_hardware` itself
+            // failed — it is armed after hardware init.)
+            // Feed in ≤100 ms chunks: a single ROM `ets_delay_us` spin
+            // ≥ ~250 ms never returns on ESP32-C3, which would starve the
+            // watchdog and turn this observable halt into a reset loop.
             loop {
-                libreroaster::safety::watchdog::feed_hw_watchdog();
-                esp_hal::rom::ets_delay_us(1_000_000);
+                for _ in 0..10 {
+                    libreroaster::safety::watchdog::feed_hw_watchdog();
+                    esp_hal::rom::ets_delay_us(100_000);
+                }
             }
         }
     }
@@ -144,16 +163,19 @@ fn main() -> ! {
 
     // Initialize the esp-println logger before any info!() calls.
     //
-    // esp_println writes to the same physical channel as the Artisan
-    // protocol (USB-Serial-JTAG on the C3 by default, or UART0). In
-    // production we set the level filter to Warn so that the per-tick
-    // info!/debug! chatter (a ~6/s MAX31856 read dump, plus control loop
-    // telemetry) does NOT corrupt READ responses or continuous telemetry on
-    // the wire. The `instrumentation` feature on a debug build raises the
-    // filter to Debug — disable it for production flashes.
+    // H5: esp-println is built WITHOUT its default `auto` feature
+    // (Cargo.toml) and with the explicit `uart` transport, so logs go to
+    // UART0 — never to the USB-Serial-JTAG port that carries the Artisan
+    // protocol when connected over native USB. (If Artisan runs over UART0
+    // instead, rebuild with the `jtag-serial` transport — logs and protocol
+    // must never share a wire.) In production we additionally set the level
+    // filter to Warn so per-tick info!/debug! chatter (a ~6/s MAX31856 read
+    // dump, plus control loop telemetry) stays off the log wire. The
+    // `instrumentation` feature on a debug build raises the filter to
+    // Debug — disable it for production flashes.
     //
     // The long-term direction is a custom `log::Log` that writes to a
-    // *separate* UART1 on GPIO2, so logs and protocol never share a wire.
+    // *separate* UART1 on GPIO0, so logs and protocol never share a wire.
     // That change requires HW validation on the bench and is left until the
     // board is physically wired; reducing the level here is the safe interim.
     #[cfg(not(feature = "instrumentation"))]
@@ -234,10 +256,13 @@ fn main() -> ! {
                 log::error!("AppBuilder failed: {:?}", e);
                 // Keep the RWDT fed while we halt so the error stays
                 // observable instead of the watchdog resetting the system
-                // every ~2.2 s.
+                // every ~2.2 s. Fed in ≤100 ms chunks: a single ROM
+                // `ets_delay_us` spin ≥ ~250 ms never returns on ESP32-C3.
                 loop {
-                    libreroaster::safety::watchdog::feed_hw_watchdog();
-                    esp_hal::rom::ets_delay_us(1_000_000);
+                    for _ in 0..10 {
+                        libreroaster::safety::watchdog::feed_hw_watchdog();
+                        esp_hal::rom::ets_delay_us(100_000);
+                    }
                 }
             }
         }
@@ -245,9 +270,7 @@ fn main() -> ! {
 
     // Start RTOS scheduler (must precede embassy executor)
     let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
-    let sw_int =
-        esp_hal::interrupt::software::SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_int.software_interrupt0);
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
     // Create and run embassy executor inside the RTOS main task
     static EXECUTOR: static_cell::StaticCell<esp_rtos::embassy::Executor> =
@@ -259,6 +282,24 @@ fn main() -> ! {
     let app = APPLICATION.init(app);
 
     executor.run(|spawner| {
-        spawner.must_spawn(async_main_task(app, spawner));
+        // embassy-executor 0.10 splits spawning into fallible token
+        // creation + infallible `must_spawn`. Token creation for a
+        // freshly booted executor cannot fail in practice; if it ever
+        // does, halt feeding the watchdog (same sync-halt pattern as
+        // `run_init_or_panic`) instead of running zero tasks.
+        match async_main_task(app, spawner) {
+            Ok(token) => spawner.spawn(token),
+            Err(e) => {
+                log::error!("failed to spawn main task: {:?}", e);
+                // Halt feeding the watchdog in ≤100 ms chunks (a single
+                // ROM `ets_delay_us` spin ≥ ~250 ms never returns).
+                loop {
+                    for _ in 0..10 {
+                        libreroaster::safety::watchdog::feed_hw_watchdog();
+                        esp_hal::rom::ets_delay_us(100_000);
+                    }
+                }
+            }
+        }
     })
 }

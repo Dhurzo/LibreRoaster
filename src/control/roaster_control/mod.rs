@@ -6,27 +6,95 @@
 //! (one control-loop tick: safety backstops, PID/manual selection, guarded
 //! heater/fan writes) and `process_artisan_command` / `process_command`
 //! (TC4/Artisan commands). All safety latches live here.
+//!
+//! P2-7 (audit 2026-12): the Artisan wire-command gate and the per-command
+//! handlers live in [`artisan_handlers`](self::artisan_handlers) — a second
+//! `impl RoasterControl` block. This file keeps the tick loop, the safety
+//! machinery and the PID/manual internals.
 use super::policies::{ManualPolicyOutcome, SafetyPolicyOutcome};
 use super::RoasterError;
 use crate::config::*;
+use crate::control::autotune::{StepTest, TuneResult, TuneTick};
+use crate::control::batch::{BatchState, MarkerOutcome};
 use crate::control::controllers::{
     ActuatorController, CommandDispatchResult, CommandDispatcher, SafetyController,
     SensorController,
 };
+use crate::control::mode::{ControlMode, ModeFlags};
 use crate::control::pid::PidFeedback;
+use crate::control::probe_stuck::{ProbeStuckDetector, ProbeStuckInput};
+use crate::control::ror_follow::RorStep;
 use crate::control::traits::{Fan, Heater};
 use alloc::boxed::Box;
 use embassy_time::{Duration, Instant};
 
-use log::{debug, error, info, warn};
+use log::{debug, info, warn};
 
 use crate::hardware::sensors::SensorConversionHub;
 use crate::logging::edge_log_gate::EdgeLogGate;
+
+/// Artisan wire-command gate and per-command handlers — a second
+/// `impl RoasterControl` block (P2-7 extraction; see the module docs).
+mod artisan_handlers;
 
 /// A manual heater session (`heat_session_start`) only closes after the
 /// heater has been OFF for this long. Prevents a momentary `OT1 0` from
 /// resetting the MAX_ROAST_TIME budget.
 const HEAT_SESSION_OFF_DEBOUNCE_SECS: u64 = 60;
+
+/// Which safety backstops are armed on this tick. Computed ONCE per tick by
+/// `RoasterControl::guard_arming()` — the single place where "which guard
+/// protects which operating mode" is decided.
+///
+/// | Guard | Armed when |
+/// |---|---|
+/// | Overtemp 260 °C, stale (1 s), NaN, out-of-range (2 samples) | always (`read_sensors`, `update_control` head, `sensor.rs`) |
+/// | Comms-idle 15 s | heater>0 or roast/preheat state |
+/// | Time budget | `(heater>0 && !PID-preheating)` or Heating/Stable; 1800 s anchored to START, 5400 s to `heat_session_start` (manual) |
+/// | RoR (0.75 / 1.0 °C/s) | firmware in control (`!artisan_control`) and (Heating/Stable or (Idle + PID + heater>0)) |
+/// | Probe-stuck (mode part) | NOT PID-regulating; call site adds `ssr_output>0 && BT finite`. Equilibrium in any mode (both probes flat, BT hot) re-anchors the clock instead of disarming |
+/// | Heat-sense GPIO1 | only with `heat-sense` feature; 1 sample/tick; 1500 ms window |
+/// | Fan floor 20 % | heater actually delivering (`ssr_output>0`) |
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GuardArming {
+    pub comms_idle: bool,
+    /// `Some((anchor, limit_secs))` when the time budget is armed.
+    pub time_budget: Option<(Instant, u32)>,
+    pub ror: bool,
+    /// Mode part of the probe-stuck gate; the call site adds
+    /// `ssr_output > 0 && BT finite` with the freshly applied output.
+    pub probe_stuck_mode: bool,
+    /// Equilibrium exemption (any mode, R2 + F-C7): both probes flat with BT hot.
+    /// When set the detector re-anchors its clock instead of counting
+    /// towards a latch — a frozen BT with a moving ET still latches.
+    pub probe_stuck_equilibrium_exempt: bool,
+}
+
+/// CORE-1 (plan CORE-2026-10-09): test-only view of the private core state,
+/// hashed by the golden trace and checked by the invariants in
+/// `tests/core_golden.rs`. Adding a field changes every golden hash: don't.
+#[cfg(feature = "test")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoreSnapshot {
+    pub state: RoasterState,
+    pub emergency: bool,
+    pub cooling_active: bool,
+    pub pid_on_session: bool,
+    pub profile_started: bool,
+    pub heat_session: bool,
+    pub charge_detected: bool,
+    pub charge_anchored: bool,
+    pub pending_charge: bool,
+    pub explicit_charge_seen: bool,
+    pub batch_dropped: bool,
+    pub ror_resume_pending: bool,
+    pub ror_profile_loaded: bool,
+    /// `Some(ramping)` while a RoR follower exists.
+    pub follower: Option<bool>,
+    pub ror_target_c_per_min: f32,
+    pub tune_running: bool,
+    pub gains_locked: bool,
+}
 
 /// Central control object: roast state machine, safety latches and the
 /// single writer that applies sensor/actuator/safety/dispatch decisions.
@@ -54,33 +122,15 @@ pub struct RoasterControl {
     /// does not reset the MAX_ROAST_TIME budget.
     heat_session_off_since: Option<Instant>,
     fan_profile: Option<crate::config::FanProfile>,
-    charge_detected: bool,
-    charge_time: Option<Instant>,
+    /// CORE-4: everything about the current batch — charge detection, the
+    /// CHARGE/DROP markers and the RoR-follow generator (`batch.rs`).
+    batch: BatchState,
     preheat_target: Option<f32>,
-    /// Rolling bean-temperature samples feeding charge (bean-drop) detection.
-    bt_charge_history: heapless::Deque<f32, 10>,
-    /// Per-tick divider that throttles `bt_charge_history` sampling to once
-    /// every `CHARGE_SAMPLE_TICK_DIV` ticks. With the real tick cadence
-    /// (`CONTROL_LOOP_TICK_MS` ≈ 330 ms, see constants.rs) the divisor
-    /// resolves to 1 — the deque of 10 samples covers the intended ≈ 3 s
-    /// charge window.
-    charge_history_tick_div: u8,
-    /// Probe-stuck detector state. A hard thermocouple short reads a flat
-    /// ~0 °C, which is a VALID temperature — no MAX31856 fault bit, so the
-    /// fault/NaN paths never fire and the PID would drive the heater blind.
-    /// While the heater runs, BT must move by more than
-    /// `PROBE_STUCK_VARIATION_C` within the timeout window; otherwise the
-    /// probe is shorted/broken. Firmware-PID mode latches via
-    /// `emergency_shutdown("Probe stuck")` at `PROBE_STUCK_TIMEOUT_SECS`;
-    /// manual / Artisan software-PID mode is two-stage — see `update_control`.
-    probe_stuck_last_bt: Option<f32>,
-    probe_stuck_last_change: Option<Instant>,
-    /// Manual-mode two-stage probe-stuck flag. Set once the
-    /// `ERR probe_stuck_warning` wire line has been emitted for the current
-    /// stuck episode; cleared on BT movement > `PROBE_STUCK_VARIATION_C`, on
-    /// disarm (heater 0 / non-finite BT), and when a new episode begins.
-    /// Guarantees exactly one warning line per episode.
-    probe_stuck_warning_sent: bool,
+    /// CORE-6: probe-stuck detector (`probe_stuck.rs`). A hard thermocouple
+    /// short reads a flat, VALID ~0 °C. Firmware PID latches at
+    /// `PROBE_STUCK_TIMEOUT_SECS`; manual / Artisan software PID is
+    /// two-stage; the N4 hot-plateau bound applies in PID mode.
+    probe_stuck: ProbeStuckDetector,
     // Latched cooling fan after a plain STOP. `stop_streaming` sets the fan
     // to 100% but does NOT arm the safety emergency latch (only
     // `emergency_shutdown` does). Without this flag, the next `update_control`
@@ -105,6 +155,29 @@ pub struct RoasterControl {
         { crate::logging::roast_logger::LOG_CAPACITY + 1 },
     >,
     fan_floor_gate: EdgeLogGate,
+    /// Rate-limits the "setpoint capped" warning to one line per episode (F-C8).
+    target_cap_gate: EdgeLogGate,
+    /// True when the current roast was started by `PID;ON` (Artisan's PID
+    /// button) rather than `START`. Such sessions usually include the drum
+    /// preheat, so the 30-min roast budget anchors to the detected charge
+    /// instead of the PID;ON instant (F-C2). Set by every handoff, cleared by
+    /// `stop_streaming`.
+    pid_on_session: bool,
+    /// BT samples for the MANUAL-session charge detector (F-C3). Separate
+    /// from `bt_charge_history`, which only runs in Heating/Stable.
+    manual_charge_history: heapless::Deque<f32, 10>,
+    /// DIFF E3: loaded RoR profile (°C/min against seconds since charge).
+    /// Configuration, not batch state: it survives roasts until `RORPROFILE;OFF`.
+    ror_profile: Option<RorProfile>,
+    /// DIFF E4: `TUNE;<step>` accepted; the test starts on the next tick.
+    pending_tune: Option<u8>,
+    /// DIFF E4: running step test and its start instant (tick time base).
+    autotune: Option<(StepTest, Instant)>,
+    /// DIFF E4: host `PID;T`/`PIDGAIN` ignored while true (set by a
+    /// successful TUNE, cleared by `TUNE;UNLOCK` or a reboot).
+    pid_gains_locked: bool,
+    /// DIFF E4: last successful result.
+    last_tune: Option<TuneResult>,
 }
 
 impl RoasterControl {
@@ -127,17 +200,20 @@ impl RoasterControl {
             heat_session_start: None,
             heat_session_off_since: None,
             fan_profile: None,
-            charge_detected: false,
-            charge_time: None,
+            batch: BatchState::default(),
             preheat_target: None,
-            bt_charge_history: heapless::Deque::new(),
-            charge_history_tick_div: 0,
-            probe_stuck_last_bt: None,
-            probe_stuck_last_change: None,
-            probe_stuck_warning_sent: false,
+            probe_stuck: ProbeStuckDetector::default(),
             cooling_active: false,
             dump_pending: heapless::Deque::new(),
             fan_floor_gate: EdgeLogGate::new(),
+            target_cap_gate: EdgeLogGate::new(),
+            pid_on_session: false,
+            manual_charge_history: heapless::Deque::new(),
+            ror_profile: None,
+            pending_tune: None,
+            autotune: None,
+            pid_gains_locked: false,
+            last_tune: None,
         })
     }
 
@@ -246,10 +322,11 @@ impl RoasterControl {
         current_time: Instant,
     ) -> Result<(), RoasterError> {
         if matches!(command, RoasterCommand::StopRoast) {
-            // `StopRoast` is the *single* explicit recovery path (operator
-            // presses stop-and-recover). It stops streaming AND un-latches a
-            // held emergency / fault, so the roaster can resume. No other
-            // command path clears the latch.
+            // `StopRoast` is the internal stop-and-recover path. It stops
+            // streaming AND un-latches a held emergency / fault, so the
+            // roaster can resume. The wire `PID;OFF` performs the same
+            // recovery in `process_artisan_command`; no other command path
+            // clears the latch.
             self.stop_streaming()?;
             self.clear_emergency_explicit();
             return Ok(());
@@ -335,9 +412,7 @@ impl RoasterControl {
                         heater
                     );
                     self.dispatch.commit_manual_heater(heater);
-                    self.dispatch.disable_pid();
-                    self.status.pid_enabled = false;
-                    self.status.artisan_control = true;
+                    self.enter_operator_manual();
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -350,9 +425,7 @@ impl RoasterControl {
             // silently ignoring the operator's value (worst case: an `OT1 0`
             // cut that never lands).
             self.dispatch.commit_manual_heater(heater);
-            self.dispatch.disable_pid();
-            self.status.pid_enabled = false;
-            self.status.artisan_control = true;
+            self.enter_operator_manual();
             self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
         }
 
@@ -427,8 +500,7 @@ impl RoasterControl {
         }
 
         if outcome.disable_pid {
-            self.dispatch.disable_pid();
-            self.status.pid_enabled = false;
+            self.leave_firmware_pid();
         }
 
         Ok(())
@@ -437,7 +509,7 @@ impl RoasterControl {
     fn stop_streaming(&mut self) -> Result<(), RoasterError> {
         self.dispatch.stop_streaming(&mut self.status);
         // Do NOT repaint the roaster state to `Idle` while the emergency latch
-        // is still armed. `OFF` with the latch armed runs
+        // is still armed. `PID;OFF` with the latch armed runs
         // `clear_emergency_explicit` first (see `process_artisan_command`), so
         // through that path the latch is already cleared and `Idle` applies.
         // But `handle_emergency_stop` and other internal callers reach
@@ -459,12 +531,11 @@ impl RoasterControl {
         // un-latch an armed emergency as a side effect, and nothing would
         // prevent immediate re-energizing.
 
-        // Reset charge detection state so the next roast can detect bean drop.
-        self.charge_detected = false;
-        self.charge_time = None;
+        // Reset charge detection state so the next roast can detect bean drop
+        // (`BatchState::on_stop`: detection, pending marker, explicit/dropped
+        // flags and RoR-follow).
+        self.batch.on_stop();
         self.status.charge_detected = false;
-        self.bt_charge_history.clear();
-        self.charge_history_tick_div = 0;
         // Drop any in-flight `#DUMP` rows on stop so a dump requested
         // mid-roast does not bleed into the next roast's telemetry.
         self.dump_pending.clear();
@@ -474,6 +545,7 @@ impl RoasterControl {
         // fan profile is kept across STOP/OFF — the operator does not need to
         // re-send `FANPROFILE` for the next roast.
         self.profile_start_time = None;
+        self.pid_on_session = false;
         // A STOP closes the heat session too — drop `heat_session_start` so
         // the next tick does not consider a manual session still in progress
         // against the time budget.
@@ -489,12 +561,22 @@ impl RoasterControl {
         // Cut the heater AND force the fan independently; only a fan failure
         // propagates (no fan means unsafe to continue). A failed heater-off
         // write must not skip the fan-100% write and leave the hot bean mass
-        // without cooling.
-        if let Err(e) = self.actuator.set_heater_power(0.0) {
-            log::error!(
-                "stop_streaming: heater off failed: {:?} — continuing to fan 100%",
-                e
-            );
+        // without cooling. H10: go through `force_heater_off` (retried, and
+        // resyncs the slew limiter) instead of a raw write, so the next
+        // re-energize ramps from 0 instead of jumping.
+        let heater_off_ok = self.actuator.force_heater_off(&mut self.status);
+        // Zero the published duty ONLY when the off-write actually reached
+        // the SSR. On failure the last duty stays on the wire — the honest
+        // signal is `ssr_hardware_status = Error` (set by
+        // `force_heater_off`), same rule as `ActuatorController::emergency_shutdown`;
+        // the next control tick's `apply_guarded_heater(0.0)` fails the same
+        // way and escalates to the "Heater control failure" emergency, which
+        // re-arms the comms-idle / MAX_ROAST_TIME gates through the honest
+        // non-zero duty.
+        if heater_off_ok {
+            self.status.ssr_output = 0.0;
+        } else {
+            log::error!("stop_streaming: heater off failed — continuing to fan 100%");
         }
         // Set fan to 100% for cooling during stop (matches README and emergency_shutdown)
         if let Err(e) = self.actuator.set_fan_raw(100.0) {
@@ -512,19 +594,37 @@ impl RoasterControl {
     /// flag, returning the roaster to a recoverable `Idle` state.
     ///
     /// This is the **only** sanctioned recovery path. It is invoked from
-    /// `RoasterCommand::StopRoast` (the operator's explicit stop-and-recover
-    /// action). Artisan's plain `STOP` and `EmergencyStop`, plus any internal
-    /// `stop_streaming()` call site, must NOT clear the latch — otherwise the
-    /// emergency just armed is un-latched a single tick later and nothing
-    /// prevents immediate re-energizing.
+    /// `RoasterCommand::StopRoast` and from the wire `PID;OFF`
+    /// (`ArtisanCommand::Stop`). Artisan's plain `STOP`, `START`, `PREHEAT`
+    /// and any internal `stop_streaming()` call site must NOT clear the latch
+    /// — otherwise the emergency just armed is un-latched a single tick later
+    /// and nothing prevents immediate re-energizing.
     pub fn clear_emergency_explicit(&mut self) {
         self.safety.clear_emergency();
         self.status.fault_condition = false;
         self.state = crate::config::constants::RoasterState::Idle;
         self.status.state = self.state;
+        // H1: an internal latch never ran the PID, so its `last_update_ms`
+        // is stale by the whole latch duration. Disarm the loop here; the
+        // next `START`/`PREHEAT` re-arms it from scratch (`enable()` resets
+        // the integrator and timing), so the first post-recovery tick cannot
+        // integrate error × latch-duration in a single step.
+        if self.status.pid_enabled {
+            self.leave_firmware_pid();
+        }
         // Explicit recovery also drops the cooldown latch — the operator is
         // taking over, so airflow returns to operator control.
         self.cooling_active = false;
+        // N2 (re-audit 2026-10-05): a recovery ends the previous roast. Drop
+        // its time anchors, otherwise `STOP` → `PREHEAT` → `OT1` inherits
+        // `charge_time`/`pid_on_session` from the aborted roast and the
+        // 30-min budget fires in the middle of an empty-drum preheat.
+        self.profile_start_time = None;
+        self.batch.on_recovery();
+        self.status.charge_detected = false;
+        self.pid_on_session = false;
+        self.heat_session_start = None;
+        self.heat_session_off_since = None;
         self.actuator.rearm_heater_hardware_status(&mut self.status);
     }
 
@@ -547,7 +647,125 @@ impl RoasterControl {
         self.safety.activate_emergency();
         self.status.fault_condition = true;
         self.state = RoasterState::Error;
+        self.stop_ror_follow();
         self.actuator.emergency_shutdown(reason, &mut self.status)
+    }
+
+    /// Manual-session charge detector (F-C3). A real bean charge drops BT
+    /// sharply; when it does during a manual heat session, restart the 90-min
+    /// session budget so back-to-back batches are not cut by preheat time.
+    /// Only ever moves the anchor LATER. Re-detections within
+    /// `HEAT_SESSION_OFF_DEBOUNCE_SECS` of the last anchor are ignored (a real
+    /// charge keeps dropping for 30-60 s).
+    fn track_manual_charge(&mut self, now: Instant) {
+        let bt = self.status.bean_temp;
+        if !bt.is_finite() || bt <= 50.0 {
+            self.manual_charge_history.clear();
+            return;
+        }
+        if self.manual_charge_history.len() >= 10 {
+            let _ = self.manual_charge_history.pop_front();
+        }
+        let _ = self.manual_charge_history.push_back(bt);
+        if self.manual_charge_history.len() < 5 {
+            return;
+        }
+        let first = self.manual_charge_history.front().copied().unwrap_or(bt);
+        let drop = first - bt;
+        if drop <= CHARGE_DROP_THRESHOLD_C {
+            return;
+        }
+        let recently_anchored = self.heat_session_start.is_some_and(|s| {
+            now.saturating_duration_since(s).as_secs() < HEAT_SESSION_OFF_DEBOUNCE_SECS
+        });
+        if !recently_anchored {
+            info!(
+                "Manual session: charge detected (BT -{:.1}°C) — heat-session budget restarts",
+                drop
+            );
+            self.heat_session_start = Some(now);
+        }
+        self.manual_charge_history.clear();
+    }
+
+    /// Roast-time budget for a session anchored at `start` (START / PID;ON).
+    /// START keeps 30 min from START. A PID;ON session (F-C2) gets
+    /// `MAX_PID_UNCHARGED_SESSION_SECS` until the charge is detected, then
+    /// 30 min from the charge.
+    fn roast_time_budget(&self, start: Instant) -> (Instant, u32) {
+        use crate::config::constants::{MAX_PID_UNCHARGED_SESSION_SECS, MAX_ROAST_TIME_SECS};
+        if !self.pid_on_session {
+            return (start, MAX_ROAST_TIME_SECS);
+        }
+        match self.batch.charge_time {
+            Some(charge) => (charge, MAX_ROAST_TIME_SECS),
+            None => (start, MAX_PID_UNCHARGED_SESSION_SECS),
+        }
+    }
+
+    /// Which safety backstops are armed on this tick. Computed ONCE per tick —
+    /// the single place where "which guard protects which operating mode" is
+    /// decided (see `GuardArming` table).
+    pub fn guard_arming(&self, heater_energized: bool, current_pv: f32) -> GuardArming {
+        let roast_active = matches!(
+            self.state,
+            RoasterState::Preheating | RoasterState::Heating | RoasterState::Stable
+        );
+        let comms_idle = heater_energized || roast_active;
+
+        let mode = self.control_mode();
+        let pid_preheating = matches!(self.state, RoasterState::Preheating) && mode.firmware_pid();
+        let max_roast_time_armed = (heater_energized && !pid_preheating)
+            || matches!(self.state, RoasterState::Heating | RoasterState::Stable);
+        let time_budget = if max_roast_time_armed {
+            match (self.profile_start_time, self.heat_session_start) {
+                (Some(s), _) => Some(self.roast_time_budget(s)),
+                (None, Some(s)) => {
+                    Some((s, crate::config::constants::MAX_MANUAL_HEAT_SESSION_SECS))
+                }
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+
+        let firmware_in_control = mode.firmware_in_control();
+        let ror = firmware_in_control
+            && (matches!(self.state, RoasterState::Heating | RoasterState::Stable)
+                || (matches!(self.state, RoasterState::Idle)
+                    && self.status.pid_enabled
+                    && heater_energized));
+
+        let probe_bt = self.status.bean_temp;
+        let et_now = self.status.env_temp;
+        // R2 + F-C7: equilibrium = hot BT + ET flat since the BT anchor was set,
+        // in ANY mode. A dead BT under PID drives the heater up, ET moves out of
+        // the band and the exemption ends; a shorted BT reads cold (< 60 °C).
+        let equilibrium = probe_bt > crate::config::constants::PROBE_STUCK_EQUILIBRIUM_MIN_BT_C
+            && et_now.is_finite()
+            && self.probe_stuck.et_anchor().is_some_and(|et0| {
+                (et_now - et0).abs() <= crate::config::constants::PROBE_STUCK_ET_FLAT_C
+            });
+        // X1 (audit 2026-10-06): while RoR-follow is ramping, the setpoint is
+        // GENERATED from BT itself (clamped to BT ± ROR_FOLLOW_MAX_LEAD_C), so
+        // "PV near SV" is true by construction and says nothing about the
+        // probe. Never treat that as "regulating", or a frozen BT probe
+        // disarms the detector for the whole roast.
+        let ror_ramping =
+            self.ror_follow_active() && self.batch.ror_follower.is_some_and(|f| f.ramping());
+        let regulating = self.status.pid_enabled
+            && !ror_ramping
+            && ((self.status.target_temp - current_pv).abs() <= PROBE_STUCK_TARGET_MARGIN_C
+                || self.status.pid_channel == 1);
+        let probe_stuck_mode = !regulating;
+
+        GuardArming {
+            comms_idle,
+            time_budget,
+            ror,
+            probe_stuck_mode,
+            probe_stuck_equilibrium_exempt: equilibrium,
+        }
     }
 
     /// Run one control-loop tick: staleness guard, safety backstops, output selection and actuator writes.
@@ -584,29 +802,11 @@ impl RoasterControl {
         // Idle; the `ssr_output > 0` arm covers manual heater commands too.
         // Preheating/Heating/Stable stay covered by the OR state arm.
         let heater_energized = self.status.ssr_output > 0.0;
-        let roast_active = matches!(
-            self.state,
-            RoasterState::Preheating | RoasterState::Heating | RoasterState::Stable
-        );
-        if heater_energized || roast_active {
-            let idle_ms = current_time
-                .as_millis()
-                .saturating_sub(self.status.last_command_received_at_ms);
-            if idle_ms > crate::config::constants::COMMS_IDLE_TIMEOUT_MS {
-                warn!(
-                    "SAFETY COMMS-IDLE: no command for {}ms (>{COMMS_IDLE_TIMEOUT_MS}ms) — emergency shutdown",
-                    idle_ms
-                );
-                self.emergency_shutdown("Comms idle timeout")?;
-            }
-        }
 
         // Track when the heater first crosses 0 → positive and clear it on 0
         // again, so manual-mode (no `START`) heater sessions also get a time
-        // budget. The instrumentation is colocated here (next to the
-        // `roast_active` gate that already inspects the same state) because
-        // both decisions conceptually belong together: "what is the physical
-        // session for this tick?".
+        // budget. Moved above the guards: the bookkeeping does not depend on
+        // comms-idle, and `guard_arming()` reads the fresh `heat_session_start`.
         if heater_energized {
             if self.heat_session_start.is_none() {
                 self.heat_session_start = Some(current_time);
@@ -629,33 +829,60 @@ impl RoasterControl {
             self.heat_session_off_since = Some(current_time);
         }
 
+        // F-C3: manual-session charge re-anchor (only loosens the 90-min cap).
+        if matches!(self.state, RoasterState::Idle)
+            && self.status.artisan_control
+            && heater_energized
+        {
+            self.track_manual_charge(current_time);
+        } else {
+            self.manual_charge_history.clear();
+        }
+        // DIFF E1: explicit CHARGE marker from Artisan (same time base).
+        self.apply_pending_charge(current_time, heater_energized);
+
+        // PV for the guard table (`regulating` compares target vs PV).
+        // `status.pv` itself is published later, next to the NaN guard.
+        let current_pv = if self.status.pid_channel == 1 {
+            self.status.env_temp
+        } else {
+            self.status.bean_temp
+        };
+        let arming = self.guard_arming(heater_energized, current_pv);
+
+        if arming.comms_idle {
+            let idle_ms = current_time
+                .as_millis()
+                .saturating_sub(self.status.last_command_received_at_ms);
+            if idle_ms > crate::config::constants::COMMS_IDLE_TIMEOUT_MS {
+                warn!(
+                    "SAFETY COMMS-IDLE: no command for {}ms (>{COMMS_IDLE_TIMEOUT_MS}ms) — emergency shutdown",
+                    idle_ms
+                );
+                self.emergency_shutdown("Comms idle timeout")?;
+            }
+        }
+
         // Maximum roast time safety backstop. Same physical gate as
         // comms-idle — protect any roasting session with the heater energized,
         // not only the named roast states.
-        // Use `profile_start_time.or(heat_session_start)` so the cap covers
-        // BOTH named-roast (START with profile) AND manual (OT1/OT2 without
-        // START) heater sessions.
-        // Exclude the Preheating state from the cap. A big drum can
-        // legitimately preheat for well over 30 minutes; counting that time
-        // against the roast budget would abort with
-        // `emergency_shutdown("Maximum roast time exceeded")` before the beans
-        // are ever loaded. The START handoff anchors the clock to
-        // `profile_start_time`, and comms-idle (above) still covers a
-        // forgotten preheat.
-        let max_roast_time_armed = (heater_energized
-            && !matches!(self.state, RoasterState::Preheating))
-            || matches!(self.state, RoasterState::Heating | RoasterState::Stable);
-        if max_roast_time_armed {
-            if let Some(start) = self.profile_start_time.or(self.heat_session_start) {
-                let elapsed_secs = current_time.saturating_duration_since(start).as_secs() as u32;
-                if elapsed_secs >= crate::config::constants::MAX_ROAST_TIME_SECS {
-                    warn!(
-                        "MAX_ROAST_TIME exceeded ({}s >= {}s) — emergency shutdown",
-                        elapsed_secs,
-                        crate::config::constants::MAX_ROAST_TIME_SECS
-                    );
-                    self.emergency_shutdown("Maximum roast time exceeded")?;
-                }
+        // H2: two budgets. The 30-minute roast budget anchors to
+        // `profile_start_time` (START/PROFILE); a manual OT1-driven session
+        // with no START (preheat + back-to-back batches) is capped by the
+        // separate 90-minute `MAX_MANUAL_HEAT_SESSION_SECS` — a 15–30 min
+        // drum preheat must not abort the roast mid-development.
+        // Exclude the Preheating state from the cap ONLY while the firmware
+        // PID is the thing heating (see `guard_arming`). The START handoff
+        // anchors the clock to `profile_start_time`, and comms-idle (above)
+        // still covers a forgotten preheat.
+        if let Some((start, limit_secs)) = arming.time_budget {
+            let elapsed_secs = current_time.saturating_duration_since(start).as_secs() as u32;
+            if elapsed_secs >= limit_secs {
+                warn!(
+                    "MAX_ROAST_TIME exceeded ({}s >= {}s) — emergency shutdown",
+                    elapsed_secs, limit_secs
+                );
+                self.emergency_shutdown("Maximum roast time exceeded")?;
             }
         }
 
@@ -681,56 +908,39 @@ impl RoasterControl {
             self.cooling_active = false;
         }
 
-        // Charge detection: detect bean drop via sharp BT decline. Throttle
-        // the history sampling to once every `CHARGE_SAMPLE_TICK_DIV` ticks
-        // so the 10-sample deque covers the full 3 s
-        // `CHARGE_DETECTION_WINDOW_S`.
-        // Activate sampling in BOTH roast-active states until charge is detected.
-        if matches!(self.state, RoasterState::Heating | RoasterState::Stable)
-            && !self.charge_detected
-        {
-            self.charge_history_tick_div = self.charge_history_tick_div.saturating_add(1);
-            if self.charge_history_tick_div >= CHARGE_SAMPLE_TICK_DIV {
-                self.charge_history_tick_div = 0;
-                let bt = self.status.bean_temp;
-                if bt > 50.0 {
-                    if self.bt_charge_history.len() >= 10 {
-                        let _ = self.bt_charge_history.pop_front();
-                    }
-                    let _ = self.bt_charge_history.push_back(bt);
-                    if self.bt_charge_history.len() >= 5 {
-                        let (front, _back) = self.bt_charge_history.as_slices();
-                        let first = front.first().copied().unwrap_or(bt);
-                        let drop = first - bt;
-                        if drop > CHARGE_DROP_THRESHOLD_C {
-                            self.charge_detected = true;
-                            self.charge_time = Some(current_time);
-                            self.status.charge_detected = true;
-                            info!("#CHARGE detected — BT dropped {:.1}°C", drop);
-                            let output_channel =
-                                crate::application::service_container::ServiceContainer::get_output_channel();
-                            let mut charge_msg = heapless::String::<
-                                { crate::logging::traceability::TRACE_EVENT_MAX_LEN },
-                            >::new();
-                            let _ = core::fmt::Write::write_fmt(
-                                &mut charge_msg,
-                                core::format_args!("#CHARGE dt={:.1}", drop),
-                            );
-                            crate::hardware::error_counters::try_send_output(
-                                output_channel,
-                                charge_msg,
-                            );
-                        }
-                    }
-                }
+        // Charge detection: detect bean drop via sharp BT decline
+        // (`BatchState::sample_auto_charge`: throttled sampling across the 3 s
+        // `CHARGE_DETECTION_WINDOW_S`, in both roast-active states, until a
+        // charge is detected). An automatic charge also arms RoR-follow,
+        // except after a DROP (R-2), seeded with the BT before the drop (R-3).
+        let roast_active = matches!(self.state, RoasterState::Heating | RoasterState::Stable);
+        let can_arm = self.ror_can_arm();
+        if let Some(drop) = self.batch.sample_auto_charge(
+            current_time,
+            self.status.bean_temp,
+            roast_active,
+            can_arm,
+        ) {
+            self.status.charge_detected = true;
+            info!("#CHARGE detected — BT dropped {:.1}°C", drop);
+            // H5: the `#CHARGE` wire line is only useful to a host that opted
+            // into spontaneous `#` traffic — an unsolicited line in Artisan's
+            // 0.5 s READ window costs a `-1` sample. Detection itself always
+            // runs; only the wire copy is gated.
+            if self.dispatch.is_streaming(&self.status) {
+                let output_channel =
+                    crate::application::service_container::ServiceContainer::get_output_channel();
+                let mut charge_msg = heapless::String::<
+                    { crate::logging::traceability::TRACE_EVENT_MAX_LEN },
+                >::new();
+                let _ = core::fmt::Write::write_fmt(
+                    &mut charge_msg,
+                    core::format_args!("#CHARGE dt={:.1}", drop),
+                );
+                crate::hardware::error_counters::try_send_output(output_channel, charge_msg);
             }
         }
 
-        let current_pv = if self.status.pid_channel == 1 {
-            self.status.env_temp
-        } else {
-            self.status.bean_temp
-        };
         self.status.pv = current_pv;
 
         // Reject NaN / infinite PV (faulted sensor) — force heater off.
@@ -744,29 +954,13 @@ impl RoasterControl {
         self.sensor
             .refresh_filtered_derivative(current_pv, current_time, &mut self.status);
 
-        // The RoR guard only protects once beans are present. Gate it to the
-        // post-charge roasting states (`Heating` / `Stable`); Idle/Preheating
-        // must not trigger it (Preheating is by definition heating an empty
-        // drum, whose low-mass probe can heat faster than 0.5 °C/s).
-        //
-        // FEED the guard from the BT-only `refresh_bt_guard_derivative`, not
-        // from `status.derivative_rate` (which is the active PV — either BT
-        // or ET). With `PID;CHAN;1` (ET-as-PV) the 0.5 °C/s threshold
-        // calibrated for the sluggish BT would otherwise be applied to ET
-        // (which climbs much faster) → spurious emergency on a healthy roast
-        // while a genuine BT runaway remains unguarded.
-        //
-        // Extend the gate — `PID;SV`/`SETTARGET` from `Idle` enables the PID
-        // (state stays `Idle`) and the heater heats toward the setpoint. Arm
-        // the guard in `Idle` whenever the PID is enabled AND the heater is
-        // actually energized; Preheating stays exempt (empty drum) and
-        // pure-manual `OT1` sessions (`pid_enabled = false`) are not covered
-        // (their runaway backstop is the comms-idle / MAX_ROAST_TIME gate).
-        let ror_guard_active = matches!(self.state, RoasterState::Heating | RoasterState::Stable)
-            || (matches!(self.state, RoasterState::Idle)
-                && self.status.pid_enabled
-                && heater_energized);
-        if ror_guard_active {
+        // The RoR guard only protects once beans are present (see
+        // `guard_arming` for the arm table). While disarmed the counters reset
+        // so no stale state trips on re-arm.
+        if !arming.ror {
+            self.sensor.reset_ror_guard();
+        }
+        if arming.ror {
             if let Some(bt_rate) = self
                 .sensor
                 .refresh_bt_guard_derivative(self.status.bean_temp, current_time)
@@ -784,8 +978,8 @@ impl RoasterControl {
             //
             // This legacy check consumes `status.derivative_rate`, which is
             // refreshed from the ACTIVE PV (`env_temp` under `PID;CHAN;1`).
-            // The 0.5 °C/s threshold is calibrated for the sluggish BT; with
-            // ET-as-PV a healthy heat-up (ET climbing >0.5 °C/s) would abort
+            // The 0.75 °C/s threshold is calibrated for the sluggish BT; with
+            // ET-as-PV a healthy heat-up (ET climbing >0.75 °C/s) would abort
             // every roast ~1 s after entering the guard. Gate the legacy check
             // to the BT channel only — the genuine runaway protection for
             // CHAN;1 is `check_bt_rate` above (BT-only). Telemetry still sees
@@ -799,6 +993,10 @@ impl RoasterControl {
             }
         }
 
+        // DIFF E4: advance a queued/running step test. Its duty only ever
+        // replaces the MANUAL heater value, for the duration of the test.
+        let tune_drive = self.advance_tune(current_time);
+
         let desired_output = if self.safety.is_emergency_active() {
             debug!("Emergency active - forcing SSR output to 0%");
             0.0
@@ -809,7 +1007,8 @@ impl RoasterControl {
                 warn!("Artisan+ manual control: SSR not available - output: 0%");
                 0.0
             } else {
-                let manual_output = self.dispatch.artisan_manual_heater();
+                let manual_output =
+                    tune_drive.unwrap_or_else(|| self.dispatch.artisan_manual_heater());
                 debug!(
                     "Artisan+ control - manual heater output: {:.1}%",
                     manual_output
@@ -922,16 +1121,16 @@ impl RoasterControl {
         // above 0 %, the fan never drops below `FAN_MIN_SAFETY_PCT`. Explicit
         // operator values at or above the floor pass through untouched.
         let mut fan_output = fan_output;
-        if desired_output > 0.0 && fan_output < FAN_MIN_SAFETY_PCT {
+        if self.status.ssr_output > 0.0 && fan_output < FAN_MIN_SAFETY_PCT {
             if self.fan_floor_gate.rising(true) {
                 warn!(
                     "SAFETY FAN-FLOOR: heater at {:.1}% with fan at {:.1}% — raising fan to minimum {:.0}%",
-                    desired_output, fan_output, FAN_MIN_SAFETY_PCT
+                    self.status.ssr_output, fan_output, FAN_MIN_SAFETY_PCT
                 );
             } else {
                 debug!(
                     "SAFETY FAN-FLOOR active: heater {:.1}%, fan raised to {:.0}%",
-                    desired_output, FAN_MIN_SAFETY_PCT
+                    self.status.ssr_output, FAN_MIN_SAFETY_PCT
                 );
             }
             fan_output = FAN_MIN_SAFETY_PCT;
@@ -987,7 +1186,6 @@ impl RoasterControl {
         // 120 s latch: the `regulating` disarm below already protects healthy
         // PID holds, so a flat PV far from the setpoint remains a genuine
         // control hazard there.
-        let probe_bt = self.status.bean_temp;
         // Gate the detector on the REGULATED variable: the stuck-probe
         // signature is a flat PV far from the target the loop is chasing.
         // With `PID;CHAN;1` the PID regulates ET (`status.pv = env_temp`) and
@@ -995,66 +1193,36 @@ impl RoasterControl {
         // PID controls ET (pid_channel == 1), the detector disarms entirely —
         // a BT flat while ET is regulated is a telemetry concern, not a
         // control hazard, and BT may legitimately sit far below the setpoint.
-        let regulating = self.status.pid_enabled
-            && ((self.status.target_temp - self.status.pv).abs() <= PROBE_STUCK_TARGET_MARGIN_C
-                || self.status.pid_channel == 1);
-        if self.status.ssr_output > 0.0 && probe_bt.is_finite() && !regulating {
-            match self.probe_stuck_last_bt {
-                None => {
-                    self.probe_stuck_last_bt = Some(probe_bt);
-                    self.probe_stuck_last_change = Some(current_time);
-                    self.probe_stuck_warning_sent = false;
-                }
-                Some(prev) => {
-                    if (probe_bt - prev).abs() > PROBE_STUCK_VARIATION_C {
-                        self.probe_stuck_last_bt = Some(probe_bt);
-                        self.probe_stuck_last_change = Some(current_time);
-                        self.probe_stuck_warning_sent = false;
-                    } else if let Some(last_change) = self.probe_stuck_last_change {
-                        let flat_secs = current_time
-                            .saturating_duration_since(last_change)
-                            .as_secs();
-                        if flat_secs >= PROBE_STUCK_TIMEOUT_SECS {
-                            if self.status.pid_enabled {
-                                // Firmware-PID mode: single-stage latch — a
-                                // flat PV far from the setpoint is a control
-                                // hazard.
-                                warn!(
-                                    "SAFETY PROBE-STUCK: BT flat ({:.1}°C) for ≥{}s with heater on — emergency",
-                                    probe_bt, PROBE_STUCK_TIMEOUT_SECS
-                                );
-                                self.emergency_shutdown("Probe stuck")?;
-                            } else {
-                                // Manual / Artisan software-PID mode:
-                                // two-stage. Stage 1 at
-                                // PROBE_STUCK_TIMEOUT_SECS: one wire warning
-                                // per stuck episode, no latch. Stage 2 at
-                                // PROBE_STUCK_MANUAL_LATCH_SECS: real latch.
-                                if !self.probe_stuck_warning_sent {
-                                    self.probe_stuck_warning_sent = true;
-                                    self.send_text_response("ERR probe_stuck_warning");
-                                    warn!(
-                                        "SAFETY PROBE-STUCK: BT flat ({:.1}°C) for ≥{}s with heater on — manual-mode warning",
-                                        probe_bt, PROBE_STUCK_TIMEOUT_SECS
-                                    );
-                                }
-                                if flat_secs >= PROBE_STUCK_MANUAL_LATCH_SECS {
-                                    warn!(
-                                        "SAFETY PROBE-STUCK: BT flat ({:.1}°C) for ≥{}s in manual mode — emergency",
-                                        probe_bt, PROBE_STUCK_MANUAL_LATCH_SECS
-                                    );
-                                    self.emergency_shutdown("Probe stuck")?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // Heater below the threshold (or BT faulted) — disarm.
-            self.probe_stuck_last_bt = None;
-            self.probe_stuck_last_change = None;
-            self.probe_stuck_warning_sent = false;
+        //
+        // H8: in manual mode (`pid_enabled = false`) a hot BT flat TOGETHER
+        // with a nearby ET is thermal equilibrium (preheat hold, between
+        // batches) — not a dead probe (see `guard_arming` for the mode gate).
+        let probe_bt = self.status.bean_temp;
+        // CORE-6: the detector itself is pure (`probe_stuck.rs`, rules table
+        // in its module docs); this block only executes its verdict, warning
+        // line first, then the latch.
+        let verdict = self.probe_stuck.tick(ProbeStuckInput {
+            now: current_time,
+            duty: self.status.ssr_output,
+            bean_temp: probe_bt,
+            env_temp: self.status.env_temp,
+            armed: arming.probe_stuck_mode,
+            equilibrium_exempt: arming.probe_stuck_equilibrium_exempt,
+            pid_enabled: self.status.pid_enabled,
+        });
+        if let Some(rule) = verdict.warning {
+            self.send_text_response("ERR probe_stuck_warning");
+            warn!(
+                "SAFETY PROBE-STUCK: BT flat ({:.1}°C) with heater on — {:?} rule warning",
+                probe_bt, rule
+            );
+        }
+        if let Some(rule) = verdict.latch {
+            warn!(
+                "SAFETY PROBE-STUCK: BT flat ({:.1}°C) with heater on — {:?} rule emergency",
+                probe_bt, rule
+            );
+            self.emergency_shutdown("Probe stuck")?;
         }
 
         self.status.state = self.state;
@@ -1098,504 +1266,308 @@ impl RoasterControl {
     }
 
     /// Process one parsed Artisan command; rejects re-energizing commands while latched.
+    /// Production entry point: stamps the command with the real clock.
     pub fn process_artisan_command(
         &mut self,
         command: crate::config::ArtisanCommand,
     ) -> Result<(), RoasterError> {
-        // Record wall-clock (millis-since-boot) of last command for idle timeout.
-        self.status.last_command_received_at_ms = embassy_time::Instant::now().as_millis();
-
-        // Reject all commands when a fault condition is active. Prevents
-        // heater ramp commands from worsening an over-temp situation detected
-        // between sensor reads.
-        // Exception: READ, STATUS, STOP, START, PREHEAT and the handshake
-        // commands CHAN/UNITS/FILT are always allowed.
-        // READ/STATUS are monitoring; STOP/EmergencyStop are safety; and
-        // START/PREHEAT are the operator's deliberate re-energize actions —
-        // the handlers clear the held latch, so the manual flow after a STOP
-        // is not bricked until `OFF`.
-        // CHAN/UNITS/FILT are pure handshake/display-state commands with no
-        // actuator or latch side effects (handle_chan records the poll rate +
-        // acks; handle_filt records the requested filter + acks; handle_units
-        // only switches the display scale). Rejecting them would break
-        // Artisan reconnects: the ArduinoTC4 driver hard-fails its
-        // initialisation ("Arduino could not set channels/units/filters") on
-        // any non-'#' line and re-initialises forever, so a latched device
-        // could never be re-attached. Allowing them keeps the handshake
-        // working while the latch still rejects every re-energizing command
-        // below.
-        if self.status.fault_condition {
-            match command {
-                crate::config::ArtisanCommand::ReadStatus
-                | crate::config::ArtisanCommand::StatusReport
-                | crate::config::ArtisanCommand::Stop
-                | crate::config::ArtisanCommand::EmergencyStop
-                | crate::config::ArtisanCommand::StartRoast
-                | crate::config::ArtisanCommand::Preheat(_)
-                | crate::config::ArtisanCommand::Chan(_)
-                | crate::config::ArtisanCommand::Units(_)
-                | crate::config::ArtisanCommand::Filt(_)
-                | crate::config::ArtisanCommand::SetStreaming(_) => { /* allow */ }
-                _ => {
-                    warn!("Command rejected: fault condition active");
-                    return Err(RoasterError::InvalidState {
-                        source: Some("fault_condition_active"),
-                    });
-                }
-            }
-        }
-
-        let current_time = embassy_time::Instant::now();
-
-        match command {
-            crate::config::ArtisanCommand::StartRoast => self.handle_start_roast(),
-            crate::config::ArtisanCommand::SetHeater(value) => {
-                self.handle_set_heater(value, current_time)
-            }
-            crate::config::ArtisanCommand::SetFan(value) => {
-                self.handle_set_fan(value, current_time)
-            }
-            crate::config::ArtisanCommand::SetFanSpeed(value, was_clamped) => {
-                self.handle_set_fan_speed(value, was_clamped, current_time)
-            }
-            crate::config::ArtisanCommand::Stop => {
-                // `STOP` on the wire parses to `EmergencyStop` and arms the
-                // emergency latch, and the sanctioned un-latch path
-                // (`RoasterCommand::StopRoast → clear_emergency_explicit`) has
-                // no producer in production code. There is no bare `OFF` on
-                // the wire — the recovery command is `PID;OFF` (or `PID,OFF`),
-                // which parses to `ArtisanCommand::Stop`. Make it the
-                // *unconditional* recovery: if any fault or emergency latch is active, clear
-                // it BEFORE running the normal stop, so the host always has a
-                // reachable door back to `Idle`. The whitelist at the top of
-                // this method already permits `Stop` while `fault_condition`
-                // is active.
-                if self.status.fault_condition || self.safety.is_emergency_active() {
-                    self.clear_emergency_explicit();
-                }
-                self.handle_stop()
-            }
-            crate::config::ArtisanCommand::EmergencyStop => self.handle_emergency_stop(),
-            crate::config::ArtisanCommand::IncreaseHeater => {
-                self.handle_increase_heater(current_time)
-            }
-            crate::config::ArtisanCommand::DecreaseHeater => {
-                self.handle_decrease_heater(current_time)
-            }
-            crate::config::ArtisanCommand::StatusReport => self.handle_status_report(),
-            crate::config::ArtisanCommand::ReadStatus => self.handle_read_status(),
-            crate::config::ArtisanCommand::Chan(rate) => self.handle_chan(rate),
-            crate::config::ArtisanCommand::RunRegression => self.handle_run_regression(),
-            crate::config::ArtisanCommand::Units(is_fahrenheit) => {
-                self.handle_units(is_fahrenheit, current_time)
-            }
-            crate::config::ArtisanCommand::Filt(val) => self.handle_filt(val),
-            crate::config::ArtisanCommand::SetPidGain(kp, ki, kd) => {
-                self.handle_set_pid_gain(kp, ki, kd)
-            }
-            crate::config::ArtisanCommand::SetTargetTemp(target) => {
-                self.handle_set_target_temp(target)
-            }
-            crate::config::ArtisanCommand::SetProfile => self.handle_set_profile(),
-            crate::config::ArtisanCommand::DumpLog => self.handle_dump_log(),
-            crate::config::ArtisanCommand::Preheat(target) => self.handle_preheat(target),
-            crate::config::ArtisanCommand::SetFanProfile => self.handle_set_fan_profile(),
-            crate::config::ArtisanCommand::SetPidChannel(ch) => self.handle_set_pid_channel(ch),
-            crate::config::ArtisanCommand::SetPidCycleTime(ms) => {
-                self.handle_set_pid_cycle_time(ms)
-            }
-            crate::config::ArtisanCommand::SetPidOutputLimits(min, max) => {
-                self.handle_set_pid_output_limits(min, max)
-            }
-            crate::config::ArtisanCommand::SetStreaming(enabled) => {
-                self.handle_set_streaming(enabled)
-            }
-        }
+        self.process_artisan_command_at(command, embassy_time::Instant::now())
     }
 
-    // Artisan command handlers (extracted from process_artisan_command)
-
-    fn handle_start_roast(&mut self) -> Result<(), RoasterError> {
-        use crate::config::constants::DEFAULT_TARGET_TEMP;
-        // Gate by *state*: a START during an actually-active roast
-        // (Heating/Stable) is "ignored"; every other state (Idle-with-PID,
-        // Idle-manual, Preheating, Error recovery) takes the full handoff.
-        // Otherwise `PID;SV` or `OT1` issued in Idle would swallow START, and
-        // `profile_start_time` would stay unset, leaving the temporal
-        // backstops (comms-idle, MAX_ROAST_TIME_SECS) and charge detection
-        // inert for that roast.
-        if matches!(self.state, RoasterState::Heating | RoasterState::Stable) {
-            info!(
-                "Artisan+ START ignored - roast already active (state={:?})",
-                self.state
-            );
-            self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
-        } else {
-            // PREHEAT → START handoff. If we were preheating, the PID was
-            // already enabled by `handle_preheat`; here we transition to
-            // `Heating`, fix `profile_start_time` (so MAX_ROAST_TIME_SECS /
-            // charge detection come alive), load the profile's t=0 target (or
-            // zero-profiled), and turn on continuous output.
-            //
-            // A new roast start drops the cooldown latch — re-energizing
-            // deliberately, so airflow follows the new roast.
-            //
-            // START is the operator's deliberate act of re-energizing — clear
-            // any latched emergency/fault BEFORE the handoff so a STOP no
-            // longer bricks the next roast until the undocumented `OFF` token.
-            // Same rationale as `clear_emergency_explicit`'s doc: START is the
-            // sanctioned recovery in the documented manual flow.
-            if self.status.fault_condition || self.safety.is_emergency_active() {
-                self.clear_emergency_explicit();
-            }
-            // Reset the charge-detection state on START so every path into a
-            // new roast re-arms `#CHARGE`, including a batch that ends WITHOUT
-            // a STOP (PREHEAT → START cadence). Clearing here makes START
-            // idempotent for every path into a new roast.
-            // Clear the history deque and its sampling divider too — otherwise
-            // the deque would still hold the previous batch's pre-charge BT
-            // and the first samples of the new batch would compare fresh BT
-            // against the old batch's values and fire a FALSE `#CHARGE`,
-            // also disabling the real detection for the rest of the batch.
-            self.charge_detected = false;
-            self.charge_time = None;
-            self.status.charge_detected = false;
-            self.bt_charge_history.clear();
-            self.charge_history_tick_div = 0;
-            // Reset the manual heat-session clock on START. The 30-minute
-            // MAX_ROAST_TIME budget then anchors to `profile_start_time` (set
-            // below) — preheat time (which can legitimately exceed half an
-            // hour on big drums, and which the time-cap gate excludes) must
-            // not carry into the new roast.
-            self.heat_session_start = None;
-            self.cooling_active = false;
-            // Drop any pending `#DUMP` rows from a previous roast so they do
-            // not interleave with the new roast's live telemetry.
-            self.dump_pending.clear();
-            self.status.artisan_control = true;
-            // Use loaded profile if available, otherwise fall back to default target
-            if self.active_profile.is_some() {
-                self.profile_start_time = Some(embassy_time::Instant::now());
-                // Set initial target from profile
-                let elapsed = 0u32;
-                if let Some(target) = self
-                    .active_profile
-                    .as_ref()
-                    .and_then(|p| p.target_at(elapsed))
+    /// DIFF E1: apply a pending `CHARGE` in the control tick's time base
+    /// (`BatchState::apply_pending_charge` has the rules). Outside a roast, a
+    /// marker during a manual heat session (Idle + artisan_control + heater
+    /// on) also restarts the 90-min session budget, like the automatic F-C3
+    /// detector.
+    fn apply_pending_charge(&mut self, now: Instant, heater_energized: bool) {
+        let roast_active = matches!(self.state, RoasterState::Heating | RoasterState::Stable);
+        let preheating = matches!(self.state, RoasterState::Preheating);
+        let can_arm = self.ror_can_arm();
+        let bean_temp = self.status.bean_temp;
+        match self
+            .batch
+            .apply_pending_charge(now, roast_active, preheating, bean_temp, can_arm)
+        {
+            MarkerOutcome::Anchored => self.status.charge_detected = true,
+            MarkerOutcome::OutsideRoast => {
+                if matches!(self.state, RoasterState::Idle)
+                    && self.status.artisan_control
+                    && heater_energized
                 {
-                    self.status.target_temp = target;
-                    self.enable_pid_control(target)?;
-                }
-                info!(
-                    "Artisan+ roast started with profile ({} setpoints)",
-                    self.active_profile
-                        .as_ref()
-                        .map_or(0, |p| p.setpoints.len())
-                );
-            } else {
-                self.profile_start_time = Some(embassy_time::Instant::now());
-                self.enable_pid_control(DEFAULT_TARGET_TEMP)?;
-                info!(
-                    "Artisan+ roast started with default target {:.1}°C",
-                    DEFAULT_TARGET_TEMP
-                );
-            }
-            crate::logging::roast_logger::start_roast(embassy_time::Instant::now());
-            self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
-            self.state = crate::config::constants::RoasterState::Heating;
-            self.status.state = self.state;
-            self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
-        }
-        Ok(())
-    }
-
-    fn handle_set_heater(&mut self, value: u8, current_time: Instant) -> Result<(), RoasterError> {
-        self.forward_artisan_manual_command(
-            crate::config::RoasterCommand::SetHeaterManual(value),
-            current_time,
-        )?;
-        info!("Artisan+ heater command processed: {}%", value);
-        Ok(())
-    }
-
-    fn handle_set_fan(&mut self, value: u8, current_time: Instant) -> Result<(), RoasterError> {
-        self.forward_artisan_manual_command(
-            crate::config::RoasterCommand::SetFanManual(value),
-            current_time,
-        )?;
-
-        info!("Artisan+ fan command processed: {}%", value);
-        Ok(())
-    }
-
-    fn handle_set_fan_speed(
-        &mut self,
-        value: u8,
-        was_clamped: bool,
-        current_time: Instant,
-    ) -> Result<(), RoasterError> {
-        // Spec F4.8: OT2 is a fan-override command. It must NOT change the heater
-        // state or affect PID status. Just forward the fan command and notify.
-        self.forward_artisan_manual_command(
-            crate::config::RoasterCommand::SetFanManual(value),
-            current_time,
-        )?;
-
-        if was_clamped {
-            // Notify Artisan that fan was clamped but heater/PID remain unaffected.
-            self.send_ot2_clamped_notification(value);
-            info!(
-                "Artisan+ OT2 fan clamped to {}% (heater/PID unchanged)",
-                value
-            );
-        } else {
-            info!("Artisan+ OT2 fan command processed: {}%", value);
-        }
-        Ok(())
-    }
-
-    fn handle_stop(&mut self) -> Result<(), RoasterError> {
-        info!("Artisan+ STOP - stopping roast");
-        self.stop_streaming()?;
-        crate::logging::roast_logger::stop_roast();
-        self.actuator.rearm_heater_hardware_status(&mut self.status);
-        Ok(())
-    }
-
-    fn handle_emergency_stop(&mut self) -> Result<(), RoasterError> {
-        // Latch the emergency and DO NOT un-latch it as a side effect.
-        // Recovery is reserved for the explicit `RoasterCommand::StopRoast`
-        // path → `clear_emergency_explicit()`.
-        self.safety.activate_emergency();
-        self.status.fault_condition = true;
-        self.state = RoasterState::Error;
-        self.status.state = RoasterState::Error;
-
-        // Cut the heater directly and force the fan to 100% to cool the hot
-        // bean mass. Fan persistence during the cooldown is enforced in
-        // `update_control`, so this 100% is sticky.
-        //
-        // Use the shared retried force methods; the fan failure escalates to
-        // an `Err` so the control loop emits an ERR to Artisan ("no fan means
-        // unsafe to continue", same rule as `stop_streaming`).
-        self.actuator.force_heater_off(&mut self.status);
-        let fan_ok = self.actuator.force_fan_100(&mut self.status);
-
-        // Stop streaming the protocol output without touching the latch.
-        self.dispatch.stop_streaming(&mut self.status);
-        crate::logging::roast_logger::stop_roast();
-
-        if !fan_ok {
-            log::error!(
-                "Emergency stop: fan FAILED to reach 100% after {} retries — unsafe to continue",
-                crate::config::constants::EMERGENCY_FAN_RETRIES
-            );
-            return Err(RoasterError::HardwareError {
-                source: Some("emergency_stop_fan_failed"),
-            });
-        }
-
-        info!("Artisan+ emergency stop - latched, heater off, fan 100% (recovery via StopRoast)");
-        Ok(())
-    }
-
-    fn handle_increase_heater(&mut self, current_time: Instant) -> Result<(), RoasterError> {
-        self.forward_artisan_manual_command(
-            crate::config::RoasterCommand::IncreaseHeater,
-            current_time,
-        )?;
-        info!("Artisan+ UP command processed");
-        Ok(())
-    }
-
-    fn handle_decrease_heater(&mut self, current_time: Instant) -> Result<(), RoasterError> {
-        self.forward_artisan_manual_command(
-            crate::config::RoasterCommand::DecreaseHeater,
-            current_time,
-        )?;
-        info!("Artisan+ DOWN command processed");
-        Ok(())
-    }
-
-    fn handle_status_report(&mut self) -> Result<(), RoasterError> {
-        self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
-
-        // STATUS response is emitted by control_loop_task after command returns Ok(()).
-        // Sending it here would produce a duplicate.
-
-        debug!(
-            "STATUS command - SSR status: {:?}",
-            self.status.ssr_hardware_status
-        );
-        Ok(())
-    }
-
-    fn handle_read_status(&mut self) -> Result<(), RoasterError> {
-        self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
-
-        let response =
-            crate::output::artisan::ArtisanFormatter::format_read_response_full(&self.status);
-
-        let parts: heapless::Vec<&str, 8> = response.split(',').take(8).collect();
-        let expected = if self.status.pid_enabled { 8 } else { 5 };
-        if response.trim().is_empty() || parts.len() != expected {
-            error!(
-                "Malformed READ response from ArtisanFormatter: expected {} values, got {}",
-                expected,
-                parts.len()
-            );
-        }
-
-        debug!(
-            "READ command - SSR status: {:?}, response generated",
-            self.status.ssr_hardware_status
-        );
-        Ok(())
-    }
-
-    fn handle_chan(&mut self, rate: u16) -> Result<(), RoasterError> {
-        // Record the polling-rate request on the status so it is observable
-        // (the emitter keeps its own 1 Hz cadence for now).
-        self.status.chan_poll_rate_hz = rate;
-        let ack = crate::output::artisan::ArtisanFormatter::format_chan_ack(rate);
-        self.send_text_response(ack.as_str());
-        debug!("Chan command received - sent ack for rate {}", rate);
-        Ok(())
-    }
-
-    fn handle_run_regression(&mut self) -> Result<(), RoasterError> {
-        // Reply explicitly depending on whether the `regression` feature is
-        // compiled into the build, so Artisan gets feedback about whether the
-        // regression ran.
-        #[cfg(all(target_arch = "riscv32", feature = "regression"))]
-        {
-            self.send_text_response("OK regression_started");
-            info!("Artisan regression command received");
-        }
-        #[cfg(not(all(target_arch = "riscv32", feature = "regression")))]
-        {
-            self.send_text_response("ERR regression_disabled");
-            warn!("REG command received but regression feature is not enabled");
-        }
-        Ok(())
-    }
-
-    fn handle_units(
-        &mut self,
-        is_fahrenheit: bool,
-        current_time: Instant,
-    ) -> Result<(), RoasterError> {
-        let cmd = crate::config::RoasterCommand::SetUnits(is_fahrenheit);
-        let result = self.forward_artisan_manual_command(cmd, current_time);
-        if result.is_ok() {
-            // Artisan's ArduinoTC4 handshake check only accepts an empty or
-            // '#'-prefixed line (`Arduino could not set temperature unit`).
-            // The reference TC4 firmware answers with `# Changed units to
-            // C/F`; reply with a '#'-prefixed ack so the initialisation
-            // completes and READ polling starts.
-            let ack = crate::output::artisan::ArtisanFormatter::format_handshake_ack();
-            self.send_text_response(ack.as_str());
-        }
-        result
-    }
-
-    fn handle_set_streaming(&mut self, enabled: bool) -> Result<(), RoasterError> {
-        if enabled {
-            self.dispatch
-                .get_output_manager_mut()
-                .enable_continuous_output();
-            info!("Continuous telemetry enabled (STREAM;ON)");
-        } else {
-            self.dispatch
-                .get_output_manager_mut()
-                .disable_continuous_output();
-            info!("Continuous telemetry disabled (STREAM;OFF)");
-        }
-        // '#'-prefixed ack: this is an extension command for custom clients,
-        // but keeping the handshake-shaped ack lets any line-oriented peer
-        // treat it uniformly.
-        let ack = crate::output::artisan::ArtisanFormatter::format_handshake_ack();
-        self.send_text_response(ack.as_str());
-        Ok(())
-    }
-
-    fn handle_filt(&mut self, val: u8) -> Result<(), RoasterError> {
-        // Record the requested filter value on the status — the firmware
-        // applies its internal EMA alpha, but the host's request stays
-        // observable.
-        self.status.requested_filter = val;
-        // Same handshake shape as `handle_units`: a '#'-prefixed ack satisfies
-        // Artisan's `#`/empty contract (the reference TC4 firmware is silent
-        // here).
-        let ack = crate::output::artisan::ArtisanFormatter::format_handshake_ack();
-        self.send_text_response(ack.as_str());
-        debug!("Filt command received - sent handshake ack");
-        Ok(())
-    }
-
-    fn handle_set_pid_gain(&mut self, kp: f32, ki: f32, kd: f32) -> Result<(), RoasterError> {
-        self.dispatch.set_pid_gains(kp, ki, kd)?;
-        info!("PID gains updated: Kp={}, Ki={}, Kd={}", kp, ki, kd);
-        Ok(())
-    }
-
-    fn handle_set_target_temp(&mut self, target: f32) -> Result<(), RoasterError> {
-        // Artisan reports setpoints in its own display units. When the host
-        // app is in °F mode, `PID;SV;250` means 250 °F (~121 °C), not 250 °C.
-        // Convert input → °C *before* validating and storing.
-        let target_celsius = self
-            .status
-            .temperature_settings
-            .convert_from_display(target);
-
-        if !crate::config::constants::is_valid_target_temp(target_celsius) {
-            warn!(
-                "SetTargetTemp rejected: {:.1}°C (raw input {:.1}) outside valid range (50–300°C)",
-                target_celsius, target,
-            );
-            return Err(RoasterError::InvalidState {
-                source: Some("target_temp_out_of_range"),
-            });
-        }
-        self.status.target_temp = target_celsius;
-        self.enable_pid_control(target_celsius)?;
-        info!(
-            "Target temperature set to {:.1}°C (raw input: {:.1})",
-            target_celsius, target
-        );
-        Ok(())
-    }
-
-    fn handle_set_profile(&mut self) -> Result<(), RoasterError> {
-        let taken = crate::input::parser::take_profile();
-        if let Some(mut profile) = taken {
-            // PROFILE setpoints arrive in the host's display units (same
-            // convention as SetTargetTemp / Preheat). Convert each setpoint to
-            // °C before validating and storing; otherwise a °F user sending
-            // `60,300` meaning 300 °F (≈149 °C) would have it stored as a
-            // 300 °C target.
-            for sp in profile.setpoints.iter_mut() {
-                let converted = self
-                    .status
-                    .temperature_settings
-                    .convert_from_display(sp.temperature);
-                if !crate::config::constants::is_valid_target_temp(converted) {
-                    warn!(
-                        "Profile rejected: setpoint {:.1} (raw) → {:.1}°C at {}s outside valid range (50–300°C)",
-                        sp.temperature, converted, sp.time_secs,
-                    );
-                    return Err(RoasterError::InvalidState {
-                        source: Some("profile_temp_out_of_range"),
+                    let recently_anchored = self.heat_session_start.is_some_and(|s| {
+                        now.saturating_duration_since(s).as_secs() < HEAT_SESSION_OFF_DEBOUNCE_SECS
                     });
+                    if !recently_anchored {
+                        self.heat_session_start = Some(now);
+                        info!("CHARGE marker applied - manual heat-session budget restarts");
+                    }
                 }
-                sp.temperature = converted;
             }
-            let count = profile.setpoints.len();
-            self.active_profile = Some(profile);
-            info!("Profile loaded: {} setpoints", count);
-        } else {
-            warn!("SetProfile received but no profile data in parser buffer");
+            // Nothing for the core to do: no marker, a duplicate, or kept for the roast.
+            MarkerOutcome::NonePending | MarkerOutcome::Duplicate => {}
+            MarkerOutcome::KeptForRoast => {}
         }
+    }
+
+    /// DIFF E3 / CORE-5: RoR-follow may arm when a profile is loaded and the
+    /// firmware PID is in control of a roast on the BT channel (manual mode
+    /// and `PID;CHAN;1` excluded: the profile is a BT rate).
+    fn ror_can_arm(&self) -> bool {
+        self.ror_profile.is_some()
+            && self.control_mode().firmware_pid()
+            && self.status.pid_channel != 1
+            && matches!(self.state, RoasterState::Heating | RoasterState::Stable)
+    }
+
+    /// M-7 / R-1: `PID;ON` after an OT1 takeover (`BatchState::resume_follower`).
+    fn maybe_resume_ror_follow(&mut self) {
+        let can_arm = self.ror_can_arm();
+        self.batch.resume_follower(can_arm);
+    }
+
+    /// DIFF E3: stop RoR-follow (the PID keeps its current setpoint).
+    fn stop_ror_follow(&mut self) {
+        self.batch.stop_follower();
+    }
+
+    /// DIFF E4: stop a pending/running test (no-op when idle).
+    fn abort_tune(&mut self) {
+        if self.autotune.is_some() || self.pending_tune.is_some() {
+            self.autotune = None;
+            self.pending_tune = None;
+            warn!("TUNE aborted");
+            self.send_text_response("ERR tune_aborted");
+        }
+    }
+
+    /// DIFF E4: one control tick of the step test. Returns the heater duty
+    /// the test is driving, or `None` when no test is running. Never runs
+    /// while latched or outside manual mode.
+    fn advance_tune(&mut self, now: Instant) -> Option<f32> {
+        if self.safety.is_emergency_active() || !self.control_mode().operator_manual() {
+            self.abort_tune();
+            return None;
+        }
+        if let Some(step) = self.pending_tune.take() {
+            let base = self.dispatch.artisan_manual_heater();
+            match StepTest::new(base, step as f32, self.status.bean_temp) {
+                Ok(test) => {
+                    info!("TUNE started: base {:.0}% + step {}%", base, step);
+                    self.autotune = Some((test, now));
+                }
+                Err(e) => {
+                    warn!("TUNE refused: {}", e.code());
+                    self.send_err_token(e.code());
+                    return None;
+                }
+            }
+        }
+        let (mut test, start) = self.autotune.take()?;
+        let t = now.saturating_duration_since(start).as_micros() as f32 * 1e-6;
+        match test.tick(t, self.status.bean_temp) {
+            TuneTick::Drive(duty) => {
+                self.autotune = Some((test, start));
+                Some(duty)
+            }
+            TuneTick::Done(result) => {
+                match self.dispatch.set_pid_gains(result.kp, result.ki, result.kd) {
+                    Ok(()) => {
+                        self.pid_gains_locked = true;
+                        self.last_tune = Some(result);
+                        info!(
+                            "TUNE done: Kp={:.3} Ki={:.4} Kd={:.3} (k={:.5}, theta={:.1}s)",
+                            result.kp, result.ki, result.kd, result.gain, result.dead_time_secs
+                        );
+                        self.send_tune_status();
+                    }
+                    Err(_) => self.send_err_token("tune_apply_failed"),
+                }
+                None
+            }
+            TuneTick::Failed(e) => {
+                warn!("TUNE failed: {}", e.code());
+                self.send_err_token(e.code());
+                None
+            }
+        }
+    }
+
+    /// DIFF E4: `#TUNE ...` report line.
+    fn send_tune_status(&self) {
+        use core::fmt::Write as _;
+        let mut line = heapless::String::<96>::new();
+        if self.autotune.is_some() || self.pending_tune.is_some() {
+            let _ = line.push_str("#TUNE running");
+        } else if let Some(r) = self.last_tune {
+            let _ = write!(
+                line,
+                "#TUNE kp={:.3} ki={:.4} kd={:.3} k={:.5} theta={:.1} locked={}",
+                r.kp,
+                r.ki,
+                r.kd,
+                r.gain,
+                r.dead_time_secs,
+                u8::from(self.pid_gains_locked)
+            );
+        } else {
+            let _ = line.push_str("#TUNE none");
+        }
+        self.send_text_response(line.as_str());
+    }
+
+    /// DIFF E4: `ERR <token>` line.
+    fn send_err_token(&self, token: &str) {
+        let mut line = heapless::String::<64>::new();
+        if line.push_str("ERR ").is_ok() && line.push_str(token).is_ok() {
+            self.send_text_response(line.as_str());
+        }
+    }
+
+    /// DIFF E4: true while a step test is queued or running.
+    pub fn tune_running(&self) -> bool {
+        self.autotune.is_some() || self.pending_tune.is_some()
+    }
+
+    /// DIFF E4: last successful step-test result.
+    pub fn last_tune_result(&self) -> Option<TuneResult> {
+        self.last_tune
+    }
+
+    /// DIFF E4: true while host PID gains are ignored.
+    pub fn pid_gains_locked(&self) -> bool {
+        self.pid_gains_locked
+    }
+
+    /// DIFF E2: values for READ channels 3/4, or `None` unless Artisan
+    /// requested them with `CHAN;xx34` (both last digits non-zero).
+    pub fn read_extra_channels(&self) -> Option<crate::output::artisan::ExtraChannels> {
+        let chan = self.status.chan_request_code;
+        if !(1000..=9999).contains(&chan)
+            || chan.is_multiple_of(10)
+            || (chan / 10).is_multiple_of(10)
+        {
+            return None;
+        }
+        // Rates scale by 9/5 in °F (no +32 offset: these are differences).
+        let scale = if self.status.temperature_settings.is_fahrenheit() {
+            1.8
+        } else {
+            1.0
+        };
+        let measured = if self.status.derivative_rate.is_finite() {
+            self.status.derivative_rate * 60.0
+        } else {
+            0.0
+        };
+        let target = if self.ror_follow_active() {
+            self.batch.ror_target_c_per_min
+        } else {
+            0.0
+        };
+        Some(crate::output::artisan::ExtraChannels {
+            ch3: target * scale,
+            ch4: measured * scale,
+        })
+    }
+
+    /// DIFF E3: true while RoR-follow is armed or running AND the firmware
+    /// PID is in control. During an `OT1` takeover the follower is kept but
+    /// suspended (nothing moves the setpoint); `PID;ON` resumes it, `PID;SV`
+    /// ends it.
+    pub fn ror_follow_active(&self) -> bool {
+        self.control_mode() == ControlMode::RorFollow
+    }
+
+    /// CORE-2: who drives the heater, derived from the stored flags.
+    pub fn control_mode(&self) -> ControlMode {
+        ControlMode::derive(ModeFlags {
+            pid_enabled: self.status.pid_enabled,
+            artisan_control: self.status.artisan_control,
+            tune_active: self.tune_running(),
+            follower_present: self.batch.ror_follower.is_some(),
+        })
+    }
+
+    /// DIFF E3: profile RoR being followed (°C/min; 0.0 before the turning
+    /// point or when inactive).
+    pub fn ror_target_c_per_min(&self) -> f32 {
+        self.batch.ror_target_c_per_min
+    }
+
+    /// DIFF E1: batch weight (g) from the last `CHARGE;<grams>`, if any.
+    pub fn batch_grams(&self) -> Option<u16> {
+        self.batch.batch_grams
+    }
+
+    /// Shared `START`/`PID;ON` roast handoff: charge-detection reset, manual
+    /// heat-session clock reset, cooldown-latch drop, profile (or default
+    /// target) PID arm, and transition to `Heating`. Latch clearing is NOT
+    /// part of the handoff — `handle_start_roast` clears explicitly before
+    /// calling, `handle_pid_on` never clears (H11).
+    fn start_roast_handoff(&mut self, via_pid_on: bool, now: Instant) -> Result<(), RoasterError> {
+        use crate::config::constants::DEFAULT_TARGET_TEMP;
+        self.pid_on_session = via_pid_on;
+        // DIFF E1: a new roast starts a new batch (`BatchState::on_new_roast`:
+        // detection reset so every path into a new roast re-arms `#CHARGE` —
+        // also a batch that ends WITHOUT a STOP, PREHEAT → START cadence; the
+        // pending CHARGE marker is KEPT, Artisan's pidOnCHARGE may send it
+        // right before PID;ON).
+        self.batch.on_new_roast();
+        self.status.charge_detected = false;
+        // Reset the manual heat-session clock on START. The 30-minute
+        // MAX_ROAST_TIME budget then anchors to `profile_start_time` (set
+        // below) — preheat time (which can legitimately exceed half an
+        // hour on big drums, and which the time-cap gate excludes) must
+        // not carry into the new roast.
+        self.heat_session_start = None;
+        // N1: the PID rule must not inherit a manual-phase detector clock.
+        self.reset_probe_stuck_detector();
+        self.cooling_active = false;
+        // Drop any pending `#DUMP` rows from a previous roast so they do
+        // not interleave with the new roast's live telemetry.
+        self.dump_pending.clear();
+        self.status.artisan_control = true;
+        // Use loaded profile if available, otherwise fall back to default target
+        if self.active_profile.is_some() {
+            self.profile_start_time = Some(now);
+            // Set initial target from profile
+            let elapsed = 0u32;
+            if let Some(target) = self
+                .active_profile
+                .as_ref()
+                .and_then(|p| p.target_at(elapsed))
+            {
+                // N11: cap before the first PID cycle, not one cycle later.
+                let target = self.cap_pid_target(target);
+                self.status.target_temp = target;
+                self.enable_pid_control(target)?;
+            }
+            info!(
+                "Artisan+ roast started with profile ({} setpoints)",
+                self.active_profile
+                    .as_ref()
+                    .map_or(0, |p| p.setpoints.len())
+            );
+        } else {
+            // H12: a PREHEAT → START handoff without a loaded profile keeps
+            // the preheat target instead of jumping to the 225 °C default —
+            // the operator already chose a reachable setpoint for this drum.
+            let target = if matches!(self.state, RoasterState::Preheating) {
+                self.preheat_target.unwrap_or(DEFAULT_TARGET_TEMP)
+            } else {
+                DEFAULT_TARGET_TEMP
+            };
+            self.profile_start_time = Some(now);
+            // N11: cap before the first PID cycle, not one cycle later.
+            let target = self.cap_pid_target(target);
+            self.enable_pid_control(target)?;
+            info!("Artisan+ roast started with default target {:.1}°C", target);
+        }
+        crate::logging::roast_logger::start_roast(now);
+        self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
+        self.state = crate::config::constants::RoasterState::Heating;
+        self.status.state = self.state;
+        self.status.ssr_hardware_status = self.actuator.get_ssr_hardware_status();
         Ok(())
     }
 
@@ -1620,135 +1592,6 @@ impl RoasterControl {
         // LOG_CAPACITY+1, larger than any single dump), drop the oldest row
         // to make room for the retry at the front.
         let _ = self.dump_pending.push_front(row);
-    }
-
-    fn handle_dump_log(&mut self) -> Result<(), RoasterError> {
-        // Start every dump clean so a second `#DUMP` request mid-drain (or a
-        // dump requested right after a roast finished) does not splice two
-        // partial dumps together. The deque is sized to hold a full ring
-        // (LOG_CAPACITY+1 rows), and `roast_logger::dump()` preserves the
-        // roast's tail when the output buffer would overflow.
-        self.dump_pending.clear();
-        let dump = crate::logging::roast_logger::dump();
-        for line in dump.split('\n') {
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(msg) =
-                heapless::String::<{ crate::logging::roast_logger::DUMP_ROW_CAPACITY }>::try_from(
-                    line,
-                )
-            {
-                // Deque sized for a full ring; push_back should not fail in
-                // practice. If it ever does (defensive), the front rows are
-                // the dump header + earliest samples — drop the row rather
-                // than truncate the irreplaceable tail.
-                let _ = self.dump_pending.push_back(msg);
-            }
-        }
-        info!(
-            "Roast log dump requested ({} rows queued)",
-            self.dump_pending.len()
-        );
-        Ok(())
-    }
-
-    fn handle_preheat(&mut self, target: f32) -> Result<(), RoasterError> {
-        // PREHEAT is a deliberate re-energize action — clear any latched
-        // emergency/fault so the STOP → PREHEAT flow works (same rationale as
-        // the START recovery in `handle_start_roast`).
-        if self.status.fault_condition || self.safety.is_emergency_active() {
-            self.clear_emergency_explicit();
-        }
-        // Convert the incoming target from the host's display units to °C,
-        // then validate against the same range as SetTargetTemp. Artisan in
-        // °F mode reports the preheat target in °F; storing 250 °F as 250 °C
-        // is a safety bug.
-        let target_celsius = self
-            .status
-            .temperature_settings
-            .convert_from_display(target);
-
-        if !crate::config::constants::is_valid_target_temp(target_celsius) {
-            warn!(
-                "Preheat rejected: {:.1}°C (raw input {:.1}) outside valid range (50–300°C)",
-                target_celsius, target,
-            );
-            return Err(RoasterError::InvalidState {
-                source: Some("preheat_target_out_of_range"),
-            });
-        }
-
-        self.preheat_target = Some(target_celsius);
-        // Drop the cooldown latch on a deliberate re-energize — same
-        // justification as `handle_start_roast`. Otherwise a consecutive batch
-        // (`OFF` at BT≈205 °C → cooling latch armed → `PREHEAT;180` immediate)
-        // would keep the fan forced to 100 % while the PID heats against
-        // maximum airflow, and since the heater keeps BT >
-        // COOLING_RELEASE_BEAN_TEMP_C the latch could never release for the
-        // whole preheat.
-        self.cooling_active = false;
-        self.state = RoasterState::Preheating;
-        self.status.state = RoasterState::Preheating;
-        self.enable_pid_control(target_celsius)?;
-        self.dispatch
-            .get_output_manager_mut()
-            .disable_continuous_output();
-        info!(
-            "Preheat started — target {:.1}°C (raw input: {:.1})",
-            target_celsius, target
-        );
-        Ok(())
-    }
-
-    fn handle_set_fan_profile(&mut self) -> Result<(), RoasterError> {
-        let taken = crate::input::parser::fan_profile_take();
-        if let Some(profile) = taken {
-            let count = profile.setpoints.len();
-            self.fan_profile = Some(profile);
-            info!("Fan profile loaded: {} setpoints", count);
-        } else {
-            warn!("SetFanProfile received but no fan profile data in buffer");
-        }
-        Ok(())
-    }
-
-    fn handle_set_pid_channel(&mut self, ch: u8) -> Result<(), RoasterError> {
-        self.status.pid_channel = ch;
-        info!(
-            "PID input channel set to {} ({})",
-            ch,
-            if ch == 1 {
-                "ET"
-            } else if ch == 2 {
-                "BT"
-            } else {
-                "other"
-            }
-        );
-        Ok(())
-    }
-
-    fn handle_set_pid_cycle_time(&mut self, ms: u32) -> Result<(), RoasterError> {
-        self.dispatch.set_pid_cycle_time(ms);
-        self.status.pid_cycle_time_ms = ms;
-        info!("PID cycle time set to {}ms", ms);
-        Ok(())
-    }
-
-    fn handle_set_pid_output_limits(&mut self, min: f32, max: f32) -> Result<(), RoasterError> {
-        self.dispatch.set_pid_output_limits(min, max);
-        // Echo the PID's post-clamp/swap limits, not the raw inputs. Raw
-        // inputs like PID;LIMIT;-50;200 or PID;LIMIT;80;20 would mislead
-        // telemetry; the PID uses [0,100] and [20,80] respectively.
-        let (actual_min, actual_max) = self.dispatch.pid_output_limits();
-        self.status.pid_output_min = actual_min;
-        self.status.pid_output_max = actual_max;
-        info!(
-            "PID output limits set to {:.1}% – {:.1}%",
-            actual_min, actual_max
-        );
-        Ok(())
     }
 
     fn forward_artisan_manual_command(
@@ -1814,6 +1657,27 @@ impl RoasterControl {
         self.dispatch.enable_pid(target_temp, &mut self.status)
     }
 
+    /// CORE-3: the operator takes the heater (an accepted `OT1`/`UP`/`DOWN`).
+    ///
+    /// Writers of the two mode flags (keep this list current):
+    /// - here: `enter_operator_manual` (manual), `leave_firmware_pid` (latch,
+    ///   recovery), `start_roast_handoff` (`artisan_control = true` just
+    ///   before `enable_pid_control`);
+    /// - `CommandDispatcher::enable_pid` (PID on), `CommandDispatcher::stop_streaming`
+    ///   (both off), `policies.rs` / `handlers/temperature.rs` (policy outcomes).
+    fn enter_operator_manual(&mut self) {
+        self.dispatch.disable_pid();
+        self.status.pid_enabled = false;
+        self.status.artisan_control = true;
+    }
+
+    /// CORE-3: the firmware PID stops driving (latch outcome, recovery).
+    /// `artisan_control` is left as it is.
+    fn leave_firmware_pid(&mut self) {
+        self.dispatch.disable_pid();
+        self.status.pid_enabled = false;
+    }
+
     /// Current fan output percentage from status (0-100).
     pub fn get_fan_speed(&self) -> f32 {
         self.status.fan_output
@@ -1822,6 +1686,48 @@ impl RoasterControl {
     /// Last desired heater (SSR) output recorded by the actuator controller.
     pub fn last_desired_heater_output(&self) -> f32 {
         self.actuator.last_desired_heater_output()
+    }
+
+    /// N1 (re-audit 2026-10-05): forget the current probe-stuck episode. The
+    /// manual two-stage clock (latch at 300 s) must not be inherited by the
+    /// firmware-PID single-stage latch (120 s) when control is handed back.
+    fn reset_probe_stuck_detector(&mut self) {
+        self.probe_stuck.reset();
+    }
+
+    /// Hand control back to the firmware PID mid-roast after a manual (OT1)
+    /// takeover, without a power bump (F-C5/F-C6). Keeps the roast clock,
+    /// `pid_on_session` and charge state untouched.
+    fn resume_pid_bumpless(&mut self, target: f32) -> Result<(), RoasterError> {
+        let was_enabled = self.status.pid_enabled;
+        let applied = self.status.ssr_output;
+        let pv = self.status.pv;
+        self.enable_pid_control(target)?;
+        if !was_enabled {
+            self.dispatch.preload_pid_integrator(applied, target - pv);
+            // N1: a fresh detector window for the PID rule.
+            self.reset_probe_stuck_detector();
+        }
+        Ok(())
+    }
+
+    /// Clamp a PID setpoint to the over-temperature cutoff of the channel the
+    /// PID regulates (minus `TARGET_OVERTEMP_MARGIN_C`). F-C8: a setpoint above
+    /// the cutoff is a guaranteed latch, never a useful target.
+    fn cap_pid_target(&mut self, target: f32) -> f32 {
+        let cap = crate::config::constants::max_pid_target_for_channel(self.status.pid_channel);
+        if target > cap {
+            if self.target_cap_gate.rising(true) {
+                warn!(
+                    "PID setpoint {:.1}°C above channel {} limit — capped to {:.1}°C",
+                    target, self.status.pid_channel, cap
+                );
+            }
+            cap
+        } else {
+            self.target_cap_gate.rising(false);
+            target
+        }
     }
 
     /// Run one PID update when due per `pid_cycle_time_ms`; returns the SSR duty to apply.
@@ -1833,7 +1739,29 @@ impl RoasterControl {
         // `PID;CT;1000` must slow integration to the configured cadence.
         // Defensive floor of 10 ms guards against absurd inputs (PID;CT;0
         // would freeze the throttle at "due" and burn CPU).
-        let cycle_ms = self.status.pid_cycle_time_ms.max(10) as u64;
+        let cycle_ms = self
+            .status
+            .pid_cycle_time_ms
+            .max(crate::config::constants::PID_CYCLE_TIME_MIN_MS) as u64;
+
+        // DIFF E3 + M-2 (audit 2026-10-06): RoR-follow advances on EVERY
+        // control tick (≈0.32 s), not only on PID cycles. `RorFollower::step`
+        // refuses gaps > ROR_FOLLOW_MAX_STEP_SECS (2 s), so with PID;CT ≥ 2 s
+        // the setpoint used to freeze. The temperature profile below is
+        // suspended while RoR-follow runs; the F-C8 cap is applied right here
+        // and again inside the PID cycle.
+        let step = match self.ror_profile.as_ref() {
+            Some(profile) => self
+                .batch
+                .follow_step(profile, current_time, self.status.bean_temp),
+            None => None,
+        };
+        if let Some(RorStep::Setpoint { sv, .. }) = step {
+            let sv = self.cap_pid_target(sv);
+            self.status.target_temp = sv;
+            let _ = self.dispatch.set_pid_target(sv);
+        }
+
         let should_update = if let Some(last_update) = self.last_pid_update {
             current_time.saturating_duration_since(last_update)
                 >= embassy_time::Duration::from_millis(cycle_ms)
@@ -1848,9 +1776,12 @@ impl RoasterControl {
             }
 
             // Profile-following: update PID target from profile interpolation
-            if let (Some(ref profile), Some(start)) =
-                (&self.active_profile, self.profile_start_time)
-            {
+            // DIFF E3: the temperature profile is suspended while RoR-follow runs.
+            let ror_following = self.batch.ror_follower.is_some();
+            if let (Some(ref profile), Some(start)) = (
+                &self.active_profile,
+                self.profile_start_time.filter(|_| !ror_following),
+            ) {
                 let elapsed = current_time.saturating_duration_since(start).as_secs() as u32;
                 if let Some(new_target) = profile.target_at(elapsed) {
                     if (new_target - self.status.target_temp).abs() > 0.5 {
@@ -1859,6 +1790,14 @@ impl RoasterControl {
                         debug!("Profile target: {:.1}°C at t={}s", new_target, elapsed);
                     }
                 }
+            }
+
+            // F-C8: re-apply the channel cap every PID cycle — covers profile
+            // setpoints and a `PID;CHAN` switch after the SV was accepted.
+            let capped = self.cap_pid_target(self.status.target_temp);
+            if capped != self.status.target_temp {
+                self.status.target_temp = capped;
+                let _ = self.dispatch.set_pid_target(capped);
             }
 
             let output = self.dispatch.get_pid_output(self.status.pv, current_time);
@@ -1910,7 +1849,41 @@ impl RoasterControl {
         }
     }
 
+    /// CORE-1: test-only snapshot of the private core state (see `CoreSnapshot`).
+    #[cfg(feature = "test")]
+    pub fn core_snapshot(&self) -> CoreSnapshot {
+        CoreSnapshot {
+            state: self.state,
+            emergency: self.safety.is_emergency_active(),
+            cooling_active: self.cooling_active,
+            pid_on_session: self.pid_on_session,
+            profile_started: self.profile_start_time.is_some(),
+            heat_session: self.heat_session_start.is_some(),
+            charge_detected: self.batch.charge_detected,
+            charge_anchored: self.batch.charge_time.is_some(),
+            pending_charge: self.batch.pending_charge,
+            explicit_charge_seen: self.batch.explicit_charge_seen,
+            batch_dropped: self.batch.batch_dropped,
+            ror_resume_pending: self.batch.ror_resume_pending,
+            ror_profile_loaded: self.ror_profile.is_some(),
+            follower: self.batch.ror_follower.map(|f| f.ramping()),
+            ror_target_c_per_min: self.batch.ror_target_c_per_min,
+            tune_running: self.tune_running(),
+            gains_locked: self.pid_gains_locked,
+        }
+    }
+
     // Immutable accessor methods
+    /// Test-only: re-anchor the roast budget to a synthetic instant.
+    /// `handle_start_roast` stamps `profile_start_time` with the real clock,
+    /// which a synthetic-time harness cannot advance.
+    #[cfg(feature = "test")]
+    pub fn set_profile_start_for_test(&mut self, t: Instant) {
+        if self.profile_start_time.is_some() {
+            self.profile_start_time = Some(t);
+        }
+    }
+
     /// Immutable access to the `SensorController`.
     pub fn sensor(&self) -> &SensorController {
         &self.sensor

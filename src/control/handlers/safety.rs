@@ -13,7 +13,6 @@
 
 use crate::config::{RoasterCommand, SystemStatus};
 use crate::control::policies::{SafetyPolicy, SafetyPolicyOutcome};
-use crate::control::RoasterError;
 use log::warn;
 
 /// Evaluates emergency-stop commands and owns the latched emergency flag.
@@ -42,23 +41,6 @@ impl SafetyCommandHandler {
     /// Arm the latched emergency flag.
     pub fn activate_emergency(&mut self) {
         self.emergency_flag = true;
-    }
-
-    /// Trigger emergency shutdown
-    ///
-    /// # Arguments
-    ///
-    /// * `reason` - Reason for emergency shutdown
-    ///
-    /// # Returns
-    ///
-    /// Error indicating emergency condition
-    pub fn trigger_emergency(&mut self, reason: &str) -> Result<(), RoasterError> {
-        warn!("EMERGENCY SHUTDOWN: {}", reason);
-        self.emergency_flag = true;
-        Err(RoasterError::TemperatureOutOfRange {
-            source: Some("emergency_shutdown"),
-        })
     }
 }
 
@@ -136,17 +118,10 @@ mod tests {
     }
 
     #[test]
-    fn test_trigger_emergency() {
-        let mut handler = SafetyCommandHandler::new();
-        let result = handler.trigger_emergency("test reason");
-        assert!(result.is_err());
-        assert!(handler.is_emergency_active());
-    }
-
-    #[test]
     fn test_clear_emergency() {
         let mut handler = SafetyCommandHandler::new();
-        let _ = handler.trigger_emergency("test");
+        handler.activate_emergency();
+        assert!(handler.is_emergency_active());
         handler.clear_emergency();
         assert!(!handler.is_emergency_active());
     }

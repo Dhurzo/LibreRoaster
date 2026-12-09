@@ -1,12 +1,6 @@
-//! S1–S8 reproduction tests for the critical-safety bug hunt.
 //!
 //! Each test documents a candidate finding. Tests that document current
-//! (possibly undesirable) behaviour PASS and serve as evidence for the report;
-//! S5 (the NaN heater-output invariant) now asserts the FIXED behaviour
-//! (`Err(RoasterError::InvalidState("non_finite_heater_output"))`) as a
-//! plain `#[test]` — the historical `#[ignore]` marker was removed when the
-//! fix landed (Audit A-TC4, 2026-08-12: the stale header above used to claim
-//! the `#[ignore]` still existed).
+//! (possibly undesirable) behaviour PASS and serve as evidence for the report.
 
 #![cfg(all(test, feature = "test", not(target_arch = "riscv32")))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -22,6 +16,7 @@ use embassy_time::{Duration, Instant};
 use libreroaster::common::{StubFan, StubHeater};
 use libreroaster::config::constants::{
     RoasterState, FAN_MIN_SAFETY_PCT, MAX_ROAST_TIME_SECS, OVERTEMP_THRESHOLD,
+    PID_CYCLE_TIME_MAX_MS, PID_CYCLE_TIME_MIN_MS,
 };
 use libreroaster::config::{ArtisanCommand, SystemStatus};
 use libreroaster::control::controllers::ActuatorController;
@@ -30,7 +25,7 @@ use libreroaster::control::traits::Fan;
 use libreroaster::control::RoasterError;
 use libreroaster::hardware::sensors::SensorConversionHub;
 
-/// Build a stub `RoasterControl` for the S1–S8 safety repro tests.
+/// Build a stub `RoasterControl` for the safety repro tests.
 fn make_control() -> RoasterControl {
     RoasterControl::new(
         Box::new(StubHeater::new()),
@@ -81,7 +76,7 @@ impl Fan for DeadFan {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S1 — (candidate CRÍTICO-SEGURIDAD) manual mode with a dead probe has NO
+// Manual mode with a dead probe has NO
 // sensor-based supervision
 // ═══════════════════════════════════════════════════════════════════════════
 //
@@ -90,10 +85,9 @@ impl Fan for DeadFan {
 //   - overtemp trap: never fires (0 °C < 260 °C)
 //   - NaN trap:      never fires (0.0 is finite)
 //   - RoR guard:     not armed in manual mode (pid_enabled == false)
-//   - probe-stuck:   armed at any duty > 0 (Bug S1 fix); two-stage in manual
-//                    mode since Audit A-TC4-C — warning at 120 s, latch at
-//                    300 s. This repro's loop spans only milliseconds of REAL
-//                    time, so neither window elapses inside it.
+//   - probe-stuck:   armed at any duty > 0; two-stage in manual
+//                    300 s. The loop spans 118.8 s of synthetic control time
+//                    (360 × 330 ms), so neither stage elapses inside it.
 //   - staleness:     reads keep arriving, so never stale
 //   - comms-idle:    Artisan polls READ every ~1 s, refreshing
 //                    `last_command_received_at_ms` on EVERY command
@@ -106,21 +100,29 @@ fn s1_dead_probe_manual_roast_runs_without_sensor_supervision() {
     let t0 = Instant::now();
     tick(&mut ctrl, 25.0, 30.0, t0);
 
-    // Manual session: OT1 30. Post-fix S1 the probe-stuck detector arms at
-    // any duty > 0, but this loop advances only REAL milliseconds of clock,
-    // so neither the 120 s warning nor the 300 s manual latch (A-TC4-C) can
-    // elapse inside it.
-    ctrl.process_artisan_command(ArtisanCommand::SetHeater(30))
+    // Commands ride the SAME synthetic clock as the control ticks: the plain
+    // `process_artisan_command` stamps the command with the real wall clock,
+    // which would desync `last_command_received_at_ms` from the synthetic tick
+    // time and trip the 15 s comms-idle backstop mid-loop.
+    ctrl.process_artisan_command_at(ArtisanCommand::SetHeater(30), t0)
         .expect("OT1 30");
     assert!(ctrl.get_status().artisan_control);
 
-    // ~2 minutes of simulated roasting with the dead probe (valid 0.0 °C)
-    // and Artisan-style READ polling on every tick.
-    for _ in 0..360 {
-        let now = Instant::now();
+    // ~2 minutes of simulated roasting with the dead probe (valid 0.0 °C) and
+    // Artisan-style READ polling on every tick. Each tick advances ONE embedded
+    // control interval (330 ms) on a synthetic clock anchored at `t0`, so 360
+    // ticks span 118.8 s of CONTROL time: long enough for the 50 %/s slew to
+    // ramp clear of the SSR min-duty deadband — where `effective_percentage`
+    // publishes exactly 0.0 and the real-clock version of this loop was a
+    // wall-clock coin flip (see S2's note) — and short enough to stay under the
+    // manual probe-stuck latch (300 s).
+    let mut last = t0;
+    for i in 0..360 {
+        let now = t0 + Duration::from_millis(330 * (i + 1));
+        last = now;
         ctrl.update_temperatures(0.0, 0.0, now)
             .expect("dead probe read");
-        ctrl.process_artisan_command(ArtisanCommand::ReadStatus)
+        ctrl.process_artisan_command_at(ArtisanCommand::ReadStatus, now)
             .expect("READ poll");
         let _ = ctrl.update_control(now);
     }
@@ -142,9 +144,11 @@ fn s1_dead_probe_manual_roast_runs_without_sensor_supervision() {
     );
 
     // The LAST resort is temporal: MAX_ROAST_TIME (30 min) eventually fires.
-    let far = Instant::now() + Duration::from_millis((MAX_ROAST_TIME_SECS as u64 + 60) * 1000);
+    // `far` derives from the SYNTHETIC last tick (never the real wall clock),
+    // keeping the whole backstop check on the deterministic clock.
+    let far = last + Duration::from_millis((MAX_ROAST_TIME_SECS as u64 + 60) * 1000);
     ctrl.update_temperatures(0.0, 0.0, far).expect("read");
-    ctrl.process_artisan_command(ArtisanCommand::ReadStatus)
+    ctrl.process_artisan_command_at(ArtisanCommand::ReadStatus, far)
         .expect("READ poll");
     let _ = ctrl.update_control(far);
     assert!(
@@ -154,17 +158,15 @@ fn s1_dead_probe_manual_roast_runs_without_sensor_supervision() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S2 — (design HIGH) the serial whitelist clears a latched emergency and
-// allows immediate re-energization
+// S2 — a serial START/PREHEAT must NOT clear a latched emergency
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// START / PREHEAT / OFF are whitelisted during `fault_condition`
-// (roaster_control.rs:1004-1019) and START calls
-// `clear_emergency_explicit` (roaster_control.rs:1125-1127), so any serial
-// client that can emit START + OT1 defeats the emergency latch. This is a
-// deliberate trust-the-operator design (Bug P3), recorded here as evidence.
+// `PID;OFF` (`ArtisanCommand::Stop`) is the only recovery. Before the fix,
+// START/PREHEAT were whitelisted during `fault_condition` and called
+// `clear_emergency_explicit`, so any serial client able to emit START + OT1
+// defeated the latch without diagnosing the cause.
 #[test]
-fn s2_serial_start_clears_latched_emergency_and_reenergizes() {
+fn s2_start_and_preheat_cannot_clear_a_latched_emergency() {
     let mut ctrl = make_control();
     let t0 = Instant::now();
 
@@ -175,115 +177,139 @@ fn s2_serial_start_clears_latched_emergency_and_reenergizes() {
     assert!(ctrl.get_status().fault_condition);
 
     // Positive control: a NON-whitelisted heater command is rejected while
-    // the fault is latched.
-    let rejected = ctrl.process_artisan_command(ArtisanCommand::SetHeater(100));
+    // the fault is latched. All commands below run on the synthetic command
+    // clock (`t0`, CORE-0) so the re-energization assertion cannot depend on
+    // wall-clock scheduling (see the note at the end of the test).
+    let rejected = ctrl.process_artisan_command_at(ArtisanCommand::SetHeater(100), t0);
     assert!(
         rejected.is_err(),
         "OT1 must be rejected while fault_condition is active"
     );
 
-    // The whitelist: START is accepted during the fault and un-latches it...
-    ctrl.process_artisan_command(ArtisanCommand::StartRoast)
-        .expect("START allowed during fault");
-    assert!(
-        !ctrl.safety().is_emergency_active(),
-        "S2: START un-latches a real latched emergency"
-    );
-    assert!(
-        !ctrl.get_status().fault_condition,
-        "S2: START clears fault_condition"
-    );
+    // START and PREHEAT are no longer recovery paths: both are rejected and
+    // the latch stays armed.
+    for command in [ArtisanCommand::StartRoast, ArtisanCommand::Preheat(180.0)] {
+        let result = ctrl.process_artisan_command_at(command, t0);
+        assert!(
+            matches!(
+                result,
+                Err(RoasterError::InvalidState {
+                    source: Some("fault_condition_active")
+                })
+            ),
+            "{command:?} must be rejected while latched, got {result:?}"
+        );
+        assert!(
+            ctrl.safety().is_emergency_active(),
+            "{command:?} must not clear the emergency latch"
+        );
+        assert!(
+            ctrl.get_status().fault_condition,
+            "{command:?} must not clear fault_condition"
+        );
+        assert_eq!(ctrl.get_state(), RoasterState::Error);
+    }
 
-    // ...and the heater can be re-energized immediately afterwards.
-    ctrl.process_artisan_command(ArtisanCommand::SetHeater(100))
-        .expect("re-energization accepted after START");
-    let t1 = Instant::now();
+    // `PID;OFF` is the sanctioned recovery and the only way back to Idle.
+    ctrl.process_artisan_command_at(ArtisanCommand::Stop, t0)
+        .expect("PID;OFF must recover");
+    assert!(!ctrl.safety().is_emergency_active());
+    assert!(!ctrl.get_status().fault_condition);
+    assert_eq!(ctrl.get_state(), RoasterState::Idle);
+
+    // Only now can the heater be re-energized. The control tick lands one
+    // full embedded interval (~330 ms) later on the same synthetic clock:
+    // the 50 %/s slew then ramps to ≈16.5 %, far above the SSR min-duty snap
+    // (`SSR_MIN_DUTY_TICKS`), so `ssr_output > 0` is deterministic. With the
+    // real clock this assertion was a wall-clock coin flip — the µs-scale gap
+    // between the recovery and the tick left the ramp inside the min-duty
+    // deadband (where `effective_percentage` publishes exactly 0.0) and the
+    // SSR cycle guard still busy, flipping the test with scheduler noise.
+    ctrl.process_artisan_command_at(ArtisanCommand::SetHeater(100), t0)
+        .expect("re-energization accepted after PID;OFF");
+    let t1 = t0 + Duration::from_millis(330);
     tick(&mut ctrl, 150.0, 25.0, t1);
     assert!(
         ctrl.get_status().ssr_output > 0.0,
-        "S2: heater re-energized one tick after a latched overtemp"
+        "S2: heater re-energized after explicit PID;OFF recovery"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S3 — (OPERATIVO) PID;CT accepts an unbounded u32 → regulation freezes
+// S9 — the control layer clamps `PID;CT` even when the parser is bypassed
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// `parse_pid_subcommand` accepts any u32 (parser.rs:390-402, only a 10 ms
-// floor). With `PID;CT 4294967295`, `update_pid_control`'s throttle
-// (`cycle_ms = pid_cycle_time_ms.max(10)`, roaster_control.rs:1673) never
-// expires after the first cycle: the PID stops computing and the heater holds
-// its last output with zero regulation. The temporal backstops still run.
+// The parser bounds `PID;CT` to `PID_CYCLE_TIME_MIN_MS..=PID_CYCLE_TIME_MAX_MS`,
+// but a direct `ArtisanCommand::SetPidCycleTime` call used to store any u32.
+// With `u32::MAX`, `update_pid_control`'s throttle never expires and
+// regulation freezes on the last output. The handler now clamps.
 #[test]
-fn s3_pid_cycle_time_huge_freezes_regulation() {
-    // Frozen-throttle control: PID;CT = u32::MAX.
-    let mut frozen = make_control();
+fn s3_pid_cycle_time_huge_is_clamped_by_the_control_layer() {
+    let mut ctrl = make_control();
+
+    ctrl.process_artisan_command(ArtisanCommand::SetPidCycleTime(u32::MAX))
+        .expect("PID;CT max is accepted but clamped");
+    assert_eq!(
+        ctrl.get_status().pid_cycle_time_ms,
+        PID_CYCLE_TIME_MAX_MS,
+        "S9: u32::MAX must be clamped to the documented maximum"
+    );
+
+    ctrl.process_artisan_command(ArtisanCommand::SetPidCycleTime(0))
+        .expect("PID;CT zero is accepted but clamped");
+    assert_eq!(
+        ctrl.get_status().pid_cycle_time_ms,
+        PID_CYCLE_TIME_MIN_MS,
+        "S9: 0 ms must be clamped to the documented minimum"
+    );
+}
+
+#[test]
+fn s3_bounded_cycle_time_resumes_regulation_after_the_max_interval() {
+    let mut ctrl = make_control();
     let t0 = Instant::now();
-    tick(&mut frozen, 25.0, 30.0, t0);
-    frozen
-        .process_artisan_command(ArtisanCommand::SetPidGain(1.0, 0.05, 0.0))
+    tick(&mut ctrl, 25.0, 30.0, t0);
+    ctrl.process_artisan_command(ArtisanCommand::SetPidGain(1.0, 0.05, 0.0))
         .expect("PIDGAIN");
-    frozen
-        .process_artisan_command(ArtisanCommand::SetPidCycleTime(u32::MAX))
-        .expect("PID;CT max");
-    frozen
-        .process_artisan_command(ArtisanCommand::Preheat(50.0))
+    ctrl.process_artisan_command(ArtisanCommand::SetPidCycleTime(u32::MAX))
+        .expect("PID;CT max (clamped)");
+    ctrl.process_artisan_command(ArtisanCommand::Preheat(50.0))
         .expect("preheat");
-    assert_eq!(frozen.get_status().pid_cycle_time_ms, u32::MAX);
 
     let t1 = t0 + Duration::from_millis(330);
-    tick(&mut frozen, 25.0, 30.0, t1);
-    let first_output = frozen.get_status().ssr_output;
+    tick(&mut ctrl, 25.0, 30.0, t1);
+    let first_output = ctrl.get_status().ssr_output;
     assert!(
         first_output > 0.0 && first_output < 100.0,
         "first PID cycle lands mid-range (kp=1, error 25 °C)"
     );
 
-    // 40 ticks with a persistent 25 °C error: a live PID integrates; the
-    // frozen throttle must not move.
+    // The bounded maximum still throttles, so the next few ticks hold the
+    // output. After the max interval the PID must compute again instead of
+    // staying frozen forever.
     for i in 0..40 {
         let t = t0 + Duration::from_millis(330 * (i + 2));
-        tick(&mut frozen, 25.0, 30.0, t);
+        tick(&mut ctrl, 25.0, 30.0, t);
     }
-    assert_eq!(
-        frozen.get_status().ssr_output,
-        first_output,
-        "S3: PID;CT u32::MAX freezes regulation — output never recomputed"
-    );
+    assert_eq!(ctrl.get_status().ssr_output, first_output);
 
-    // Live control with the default cycle time (~100 ms): the same persistent
-    // error makes the I-term integrate and the output climb — proving the
-    // freeze is caused by the unbounded cycle time, not by the scenario.
-    let mut live = make_control();
-    let u0 = Instant::now();
-    tick(&mut live, 25.0, 30.0, u0);
-    live.process_artisan_command(ArtisanCommand::SetPidGain(1.0, 0.05, 0.0))
-        .expect("PIDGAIN");
-    live.process_artisan_command(ArtisanCommand::Preheat(50.0))
-        .expect("preheat");
-    for i in 0..40 {
-        let t = u0 + Duration::from_millis(330 * (i + 1));
-        tick(&mut live, 25.0, 30.0, t);
-    }
-    assert!(
-        live.get_status().ssr_output > frozen.get_status().ssr_output,
-        "S3 control: a live PID must integrate above the frozen output ({} vs {})",
-        live.get_status().ssr_output,
-        frozen.get_status().ssr_output
+    let t2 = t0 + Duration::from_millis(u64::from(PID_CYCLE_TIME_MAX_MS) + 1_000);
+    // Refresh the command clock so the comms-idle backstop (15 s with the
+    // heater on) cannot mask the PID throttle under test.
+    ctrl.status_mut().last_command_received_at_ms = t2.as_millis();
+    tick(&mut ctrl, 25.0, 30.0, t2);
+    assert_ne!(
+        ctrl.get_status().ssr_output,
+        first_output,
+        "S9: after the bounded max interval the PID must recompute"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S4 — (OPERATIVO, FIX 2026-08-05) internal-trap emergencies must propagate a
-// total fan failure
+// Internal-trap emergencies must propagate a total fan failure
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// Pre-fix, `ActuatorController::emergency_shutdown` ignored the
-// `force_fan_100` result for internal traps: the caller received
-// `Err(EmergencyShutdown)` whether the fan reached 100 % or never moved,
-// absorbing the failure silently. The command-driven paths (STOP, safety
-// outcomes) already propagated fan failure — only the trap path absorbed it.
-// Post-fix (S4): a trap with an unresponsive fan escalates as
+// A trap with an unresponsive fan escalates as
 // `Err(HardwareError { source: "emergency_fan_failed" })` so the control loop
 // surfaces an ERR to Artisan ("no fan means unsafe to continue").
 #[test]
@@ -317,15 +343,11 @@ fn s4_internal_trap_absorbs_fan_failure() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S5 — (latente, FIX 2026-08-05) NaN into the actuator is rejected instead of
-// poisoning ssr_output and disarming the temporal backstops
+// NaN into the actuator is rejected instead of poisoning ssr_output
+// and disarming the temporal backstops
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// Pre-fix, `apply_guarded_heater` passed NaN through the clamp and the slew:
-// `status.ssr_output` became NaN, and the comms-idle / MAX_ROAST_TIME gates
-// (`ssr_output > 0.0`) then evaluated `NaN > 0.0 == false` and disarmed.
-// Physically the heater was OFF (NaN → duty 0), but the supervision was blind.
-// Post-fix (S5): non-finite `desired` is rejected with
+// Non-finite `desired` is rejected with
 // `Err(InvalidState(non_finite_heater_output))` before any state mutation —
 // the control loop escalates it to a latched emergency (fail-safe).
 #[test]
@@ -367,20 +389,14 @@ fn s5_nan_input_poisons_ssr_output_and_disarms_backstops() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// S6 — (OPERATIVO, bajo, FIX 2026-08-05) OT2 below the fan floor is clamped on
-// the command path too
+// OT2 below the fan floor is clamped on the command path too
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// Pre-fix, the command path (`apply_policy_outcome`) wrote the fan value
-// directly with no `FAN_MIN_SAFETY_PCT` floor; the floor re-asserted only on
-// the next control tick. In between, a hot heater ran with 0 % airflow (+ up
-// to ~1.1 s of hardware fade to recover). Post-fix (S6): the command path
-// applies the same interlock whenever the heater is energized, so the fan
-// never dips below the floor even for one command.
+// The command path applies the same interlock whenever the heater is energized,
+// so the fan never dips below the floor even for one command.
 #[test]
 fn s6_ot2_zero_bypasses_fan_floor_until_next_tick() {
     let mut ctrl = make_control();
-    // Bug fix (2026-08-10): the host time driver has 1 µs tick resolution —
     // consecutive `Instant::now()` calls can return the SAME tick, which
     // zeroes the slew limiter's dt (`actual_output = slewing + 50·dt = 0`)
     // and leaves `ssr_output == 0.0` — the clamp gate below would then see

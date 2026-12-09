@@ -1,5 +1,7 @@
 # LibreRoaster ESP32-C3 Pinout & Connection Diagram
 
+**Last updated:** 2026-10-24 — firmware pin map and wiring references reviewed against `src/config/constants.rs` and `src/hardware/init.rs`.
+
 ## Overview
 
 Pin assignments for the LibreRoaster coffee roaster firmware running on **ESP32-C3** (RISC-V). All pins are optimized for the ESP32-C3's capabilities and the coffee roaster application requirements.
@@ -9,7 +11,7 @@ Pin assignments for the LibreRoaster coffee roaster firmware running on **ESP32-
 | GPIO  | Function              | Direction | Peripheral          | Notes / Warnings                                |
 |-------|-----------------------|-----------|---------------------|-------------------------------------------------|
 | 1     | Heat Detection        | Input     | SSR feedback        | Internal pull-up enabled. Reads LOW when SSR conducts. |
-| 2     | *(not used)*          | —         | —                   | **Strapping pin (VDD_SPI). Must be avoided.** Conflicts with FSPIQ. |
+| 2     | *(not used)*          | —         | —                   | **Strapping pin. Must be avoided.** Conflicts with FSPIQ. |
 | 3     | MAX31856 #1 CS        | Output    | Thermocouple ET     | Chip Select for Environment Temperature sensor. Shared SPI bus. |
 | 4     | MAX31856 #2 CS        | Output    | Thermocouple BT     | Chip Select for Bean Temperature sensor. Shared SPI bus. |
 | 5     | SPI MISO              | Input     | SPI (GPIO Matrix)   | Routed via GPIO Matrix because GPIO2 (native FSPIQ) is a strapping pin. |
@@ -96,6 +98,37 @@ Pin assignments for the LibreRoaster coffee roaster firmware running on **ESP32-
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
+## Wiring Diagrams
+
+Full pin-to-pin build reference:
+
+![LibreRoaster complete wiring diagram](diagrams/wiring-diagram.svg)
+
+[Fritzing version](diagrams/wiring-diagram_fritzing.svg) — same circuit, breadboard style.
+
+### Subsystem diagrams
+
+| Subsystem | Diagram |
+|---|---|
+| Thermocouples and MAX31856 | [SVG](diagrams/libreroaster_sub_termopares_en.svg) · [Fritzing](diagrams/libreroaster_sub_termopares_fritzing_en.svg) |
+| Fan / motor stage | [SVG](diagrams/libreroaster_sub_motor_ventilador_en.svg) · [Fritzing](diagrams/libreroaster_sub_motor_ventilador_fritzing_en.svg) |
+| SSR and heater | [SVG](diagrams/libreroaster_sub_ssr_calentador_en.svg) · [Fritzing](diagrams/libreroaster_sub_ssr_calentador_fritzing_en.svg) |
+| Power and communication | [SVG](diagrams/libreroaster_sub_alimentacion_comms_en.svg) · [Fritzing](diagrams/libreroaster_sub_alimentacion_comms_fritzing_en.svg) |
+
+The diagrams are checked against the firmware constants. They do not replace the safety notes
+below or the first-power-on checklist in [`preflight-check.md`](preflight-check.md).
+
+## Assembly Order
+
+Assemble and verify one subsystem at a time:
+
+1. **Power and communication** — verify startup and both transport paths.
+2. **Thermocouples** — verify readings before any heat is possible.
+3. **Fan / motor** — verify the PWM sweep and safe boot behavior.
+4. **SSR and heater** — verify control at duty 0 %, then with a safe load.
+5. **Full wiring** — run the host tests and a dry run of the HIL scripts under `tests/hardware/`.
+6. **AC mains last** — with the heater isolated, an extinguisher nearby, and the enclosure closed.
+
 ## Special Pin Warnings
 
 ### ⚠️ GPIO9 — Fan PWM (Strapping Pin: Boot Mode Select)
@@ -108,7 +141,7 @@ Pin assignments for the LibreRoaster coffee roaster firmware running on **ESP32-
 | Boot Effect       | Pulled LOW → ESP32-C3 enters **download/bootstrap mode** |
 | Normal Operation  | LEDC PWM output (25 kHz) for fan speed control |
 | Risk              | If the fan driver circuit pulls GPIO9 low **during power-on reset**, the chip will not boot. |
-| Internal pull-up  | GPIO9 has a **45 kΩ internal weak pull-up**; left completely unconnected it latches HIGH and the chip boots normally. On custom boards the external 10 kΩ pull-up below is still **mandatory** — the fan-driver circuitry can overpower the weak internal pull-up during reset. |
+| Internal pull-up  | GPIO9 has a **45 kΩ internal weak pull-up** (Espressif datasheet value — hardware guidance, not configured or verified by the firmware); left completely unconnected it latches HIGH and the chip boots normally. On custom boards the external 10 kΩ pull-up below is still **mandatory** — the fan-driver circuitry can overpower the weak internal pull-up during reset. |
 
 **Required mitigations:**
 1. **External pull-up resistor (10 kΩ to 3.3V)** on the GPIO9 line — mandatory.
@@ -120,7 +153,13 @@ Pin assignments for the LibreRoaster coffee roaster firmware running on **ESP32-
 ```bash
 cargo espflash monitor
 ```
-If you see "waiting for download" instead of "LibreRoaster v0.0.1 Alpha starting...", GPIO9 is being pulled low at boot.
+If you see "waiting for download" instead of the application running, GPIO9 is being pulled low at boot. (Firmware log output — including the startup banner — goes to UART0, not the USB-Serial-JTAG port, and `info!` lines are filtered out unless the build enables the `instrumentation` feature.)
+
+---
+
+### ⚠️ GPIO10 — SSR (heater)
+
+GPIO10 has no defined level between reset and firmware initialisation (a few hundred ms) and after every watchdog reset. **A 10 kΩ pull-down from the SSR control line to GND is mandatory**, especially when the SSR is driven through a transistor/MOSFET. Bench check: scope GPIO10 during boot — it must never go HIGH before the firmware drives it.
 
 ---
 
@@ -148,8 +187,8 @@ GPIO8=HIGH + GPIO9=LOW is used; GPIO8=0 + GPIO9=0 is invalid.
 
 | Property          | Value                        |
 |-------------------|------------------------------|
-| Strapping Role    | **VDD_SPI** voltage selection |
-| Boot Effect       | Determines SPI flash voltage (1.8V vs 3.3V) |
+| Strapping Role    | Boot-mode strap; must be HIGH at reset for a normal SPI boot |
+| Boot Effect       | Sampled at reset to select the boot mode. It is **not** a 1.8 V/3.3 V flash-voltage selector; the legacy ESP32 "VDD_SPI" function does not apply to the ESP32-C3. |
 | Status            | **Deliberately avoided** in this design |
 
 SPI MISO is routed through **GPIO5 via the GPIO Matrix** instead of using the native FSPIQ (GPIO2). This avoids the strapping conflict entirely. Do not connect anything to GPIO2.
@@ -256,7 +295,13 @@ NOT USED (avoid connecting anything)
 - Verify with an oscilloscope that GPIO9 is >2.5V during the first 1 ms after power-on.
 
 ### Fan Driver Compatibility
-- If using a MOSFET to drive the fan, ensure the gate has a pull-down resistor (to keep fan OFF during ESP32-C3 boot) BUT the GPIO9 line itself must be pulled UP.
+- If using a MOSFET to drive the fan, the GPIO9 line itself must be pulled
+  UP (boot strap). Note the divider math honestly: 10 kΩ pull-up + 1 kΩ
+  series + 100 kΩ gate pull-down puts the gate at about 3.0 V while GPIO9 is
+  HIGH — enough to turn a logic-level MOSFET ON, so the fan normally **runs
+  during boot**. That is the safe direction (airflow
+  with no heat); a guaranteed-OFF-at-boot needs an inverted driver stage, not
+  a stronger pull-down (which would break the strap).
 - **Solution:** Add both a pull-up (10 kΩ to 3.3V) on the GPIO9 line **and** a **weak** pull-down (100 kΩ to GND) on the MOSFET gate side, separated by a series resistor (1 kΩ) from GPIO9 to the gate.
 
 ```
@@ -265,7 +310,7 @@ GPIO9 ──┤ 1kΩ                 │──── MOSFET Gate
         │         10kΩ         │
         │ ┌─────/\/\/\/── 3.3V │  (pull-up ensures boot OK)
         │ │                    │
-        │ └─────/\/\/\/── GND  │  (pull-down keeps fan OFF during boot)
+        │ └─────/\/\/\/── GND  │  (weak pull-down: defined level when GPIO9 is Hi-Z; fan normally runs at boot — safe direction)
         └──────────────────────┘
 ```
 
@@ -274,6 +319,78 @@ GPIO9 ──┤ 1kΩ                 │──── MOSFET Gate
 ### Thermocouple Polarity
 - Type-K thermocouples are polarity-sensitive. Reversing leads produces inverted (negative) temperature readings.
 - Yellow = positive (+), Red = negative (−) for Type-K connectors.
+
+---
+
+## Detailed Build Notes
+
+### Passives and decoupling
+
+- GPIO9: 10 kΩ pull-up to 3.3 V, 1 kΩ series to the MOSFET gate, and a weak 100 kΩ gate pull-down.
+  The divider puts the gate at ≈3.0 V at reset, so a logic-level fan MOSFET may run during boot.
+  That is the safe direction: airflow with no heat. A guaranteed-off fan needs an inverted driver,
+  not a stronger pull-down that would break the strap.
+- GPIO10: 10 kΩ pull-down to GND; the line must never be HIGH before firmware drives it.
+- GPIO8 LED: 330 Ω series resistor (≈3.9 mA at a 2.0 V LED drop).
+- UART lines: 1 kΩ series resistors recommended, plus 3.3 V clamping on any 5 V adapter.
+- Decoupling: 100 µF bulk plus 10 µF and 0.1 µF ceramics near the ESP32-C3 and each MAX31856.
+
+### SPI bus
+
+- Shared SCLK=GPIO6, MOSI=GPIO7, MISO=GPIO5 on the ESP32-C3 side.
+- Separate chip selects: BT=GPIO4, ET=GPIO3. Both must default HIGH after boot.
+- 1 MHz, mode 1 (CPOL=0, CPHA=1), software chip select.
+- FAULT and DRDY are not wired; the firmware waits 210 ms for each one-shot conversion.
+- Keep the MISO run short and return it to GPIO5, not GPIO2. Both chip selects must never be LOW
+  together.
+
+### Fan stage
+
+- GPIO9 → LEDC channel 0 / timer 1 at 25 kHz.
+- Use a logic-level N-channel MOSFET such as IRLZ44N in low-side switching; the IRF520 is not a
+  reliable 3.3 V logic-level part.
+- Gate: 1 kΩ series stopper, 100 kΩ weak pull-down, and the mandatory 10 kΩ boot pull-up.
+- Flyback: Schottky diode such as SS34 or 1N5819 across the motor terminals. A 1N4007 is far too
+  slow for 25 kHz PWM.
+- Confirm the fan is safe when it runs at boot. Do not add a pull-down strong enough to break the
+  GPIO9 boot strap.
+
+### SSR and heater
+
+- GPIO10 → LEDC channel 1 / timer 0 at 5 Hz, zero-cross time proportioning.
+- Compatible with zero-cross SSRs such as SSR-25DA. Fit a mains fuse, a hardware thermal cutoff
+  (klixon or thermal fuse) in series with the heater, a heatsink sized for the load, and protective
+  earth to the metal chassis.
+- The SSR minimum duty is one AC half-cycle; very small `OT1` requests snap to zero. Use a duty
+  high enough to be observable when checking the heat-sense circuit.
+- Heat detection is opt-in via the `heat-sense` feature. A bare AC optocoupler is not sufficient:
+  stretch the pulse so GPIO1 stays LOW for the whole conduction time. See
+  [`HARDWARE.md`](HARDWARE.md) §8.
+
+### Power rails and star ground
+
+- 3.3 V logic rail: regulated, 3.3 V ±5 %, at least 200 mA available.
+- Fan rail: separate 12 V supply sized for the motor; do not back-power the logic rail.
+- Star ground at one point; keep mains and logic returns physically separated.
+- Native USB-C is the default communication path; the optional UART adapter must be 3.3 V.
+- Both transports are listened to, but the multiplexer latches one active channel and resets after
+  60 s idle. See [`CONNECTION_TYPES.md`](CONNECTION_TYPES.md) §6.
+
+### Status LED
+
+- GPIO8 → 330 Ω → LED → GND, push-pull, active-high.
+- Patterns: off in Idle, 1 Hz in Preheating, solid in Heating/Stable, 4 Hz on Error.
+- The safe-shutdown path takes GPIO8 directly and blinks three times after application tasks stop.
+
+### Bench checks before mains
+
+- Measure 3.3 V and 12 V rails with a DMM before connecting the ESP32-C3.
+- Scope GPIO9 and GPIO10 during reset: GPIO9 must be HIGH, GPIO10 must not be HIGH.
+- Confirm both MAX31856 chip selects idle HIGH and that removing one probe produces a fault, not a
+  plausible temperature.
+- Verify the fan direction and airflow before installing the heater.
+- Run the heat-sense check only with the heater on a safe load and the current-sense circuit
+  installed.
 
 ---
 
@@ -300,7 +417,10 @@ CH341 TX ──┬── 1kΩ ──── GPIO20 (UART RX)
            └── 3.3V Zener ── GND   (clamp to 3.3V)
 ```
 
-Use a **10 kΩ series resistor** on any GPIO connected to an unknown external signal. This limits fault current if the pin is accidentally exposed to overvoltage.
+Use a series resistor on any GPIO connected to an unknown external signal. **1 kΩ** is the default
+for the 115200 UART and fan-PWM lines; **10 kΩ** is acceptable only where the added RC time constant
+does not distort the signal (slow or normally-idle lines). The resistor limits fault current if the
+pin is accidentally exposed to overvoltage.
 
 ---
 
@@ -337,8 +457,9 @@ Each ESP32-C3 GPIO has an internal ESD protection diode to VDD. If you apply 3.3
 
 **Mitigation:**
 ```text
-GPIO signal ──── 10 kΩ ──── External device
-                          (limits backpowering current to <330 µA)
+GPIO signal ──── 1–10 kΩ ──── External device
+                           (limits backpowering current; use 10 kΩ only
+                            when the signal's rise time allows it)
 ```
 Or add a series Schottky diode (e.g., BAT54) on any external signal that may be active when the ESP32-C3 is off.
 
@@ -378,8 +499,9 @@ GPIO9 ──┬── 1kΩ ──── MOSFET Gate
         │
         └── BAT54 ── 3.3V      (flyback catch diode to 3.3V)
         
-Add a flyback diode across the fan motor terminals:
-    Fan (+) ──┬── DIODE (1N4007 or Schottky) ──── Fan (−)
+Add a flyback diode across the fan motor terminals (Schottky only at
+25 kHz PWM — SS34 / 1N5819; a 1N4007 is far too slow for this):
+    Fan (+) ──┬── DIODE (Schottky) ──── Fan (−)
               │              cathode ◄── anode
               └───────────────────────────────────┘
               (diode cathode to Fan +, anode to Fan −)
@@ -433,7 +555,7 @@ While not lethal to the chip itself, misconfiguring strapping pins can make the 
 
 | Pin | Strapping Function | If Wrong at Boot |
 |-----|-------------------|------------------|
-| GPIO2 | VDD_SPI voltage | Flash operates at wrong voltage → CRC errors → no boot |
+| GPIO2 | Boot-mode strap | Wrong level can prevent a normal SPI boot; it does not select flash voltage on the C3 |
 | GPIO8 | None for normal boot (only the download-mode combo GPIO8=HIGH + GPIO9=LOW) | No effect on flash boot |
 | GPIO9 | Boot mode select | Chip enters download mode → waits for USB serial |
 
@@ -512,7 +634,8 @@ Before applying power, verify every pin on this table:
 2. **Never power a GPIO when the chip is off.** Sequence power or add series resistors.
 3. **Never drive inductive loads directly.** Always use a flyback diode.
 4. **Never skip the GPIO9 pull-up.** The chip won't boot without it.
-5. **Always use current-limiting resistors.** 10 kΩ on signals, 330 Ω on LEDs.
+5. **Always use current-limiting resistors.** 1 kΩ on UART/fan signals (10 kΩ only where signal
+   speed allows), 330 Ω on LEDs.
 6. **Always decouple the power supply.** 100 µF + 0.1 µF ceramic near the chip.
 7. **Never trust CH341 clones.** Many run at 5V — verify with a multimeter.
 8. **Measure twice, power once.** Check all voltages with a DMM before connecting power.

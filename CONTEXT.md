@@ -1,168 +1,113 @@
 # LibreRoaster — Agent Context
 
-*Entry point for LLM agents. Read this first before modifying code.*
+*Entry point for LLM agents. Read this first, then follow the links for technical detail.*
 
 ---
 
 ## What This Is
 
-ESP32-C3 firmware for a coffee roaster controller. Allows [Artisan](https://artisan-scope.org/) roasting software to read temperatures and control heater/fan via USB CDC or UART using a TC4-compatible serial protocol.
+ESP32-C3 firmware for a coffee roaster controller. It exposes a TC4-compatible serial surface so
+[Artisan](https://artisan-scope.org/) can read temperatures and control heater/fan over native USB
+CDC or UART.
 
-**Core value proposition:** Artisan can read temperatures and control heater/fan during a roast session via serial connection.
+**Core value proposition:** Artisan owns the roast session; LibreRoaster owns the device-side
+control loop, telemetry, and safety interlocks.
 
-**Current milestone:** v0.0.1 Alpha — First working version (in development on `develop`). Firmware compiles, flashes, boots on ESP32-C3 hardware without panics, responds to Artisan READ with real temperatures.
+**Current milestone:** v0.0.1 Alpha on `develop`. Firmware compiles, flashes, and boots on
+ESP32-C3 hardware; USB CDC answers Artisan `READ` with TC4-formatted readings. Real thermocouple
+reads, physical Artisan connectivity, and full hardware integration remain pending.
 
 ## Technical Stack
 
 | Layer | Technology |
-|-------|-----------|
+|---|---|
 | **MCU** | ESP32-C3 (RISC-V, single-core) |
 | **Runtime** | `no_std` embedded, Embassy async executor |
 | **HAL** | esp-hal, embedded-hal 1.0 |
-| **Sensors** | 2× MAX31856 thermocouples (SPI, shared bus) |
-| **Actuators** | SSR heater (5 Hz zero-cross LEDC, GPIO10), PWM fan (LEDC PWM GPIO9) |
-| **Comms** | USB CDC (ttyACM0), UART0 (GPIO20/21) |
-| **Safety** | RTC watchdog, over-temperature cutoff, stale-temperature guard, heat-source detection |
-| **Language** | Rust 2021 edition, stable toolchain |
-| **Build target** | `riscv32imc-unknown-none-elf` (embedded), `x86_64-unknown-linux-gnu` (tests) |
+| **Sensors** | 2× MAX31856 thermocouples on a shared SPI bus |
+| **Actuators** | SSR heater (5 Hz zero-cross LEDC, GPIO10), PWM fan (25 kHz LEDC, GPIO9) |
+| **Comms** | USB CDC (`/dev/ttyACM0`), UART0 (GPIO20/21, 115200 8N1) |
+| **Safety** | RTC watchdog, over-temperature cutoff, stale-temperature guard, RoR guard, heat-source detection |
+| **Language** | Rust 2021, stable toolchain |
+| **Targets** | `riscv32imc-unknown-none-elf` (embedded), `x86_64-unknown-linux-gnu` (host tests) |
 
 ## Runtime Architecture
 
-The firmware boots, initialises LEDC/SPI/USB/UART/sensors/actuators, builds `RoasterControl` through `AppBuilder`, then spawns 5 long-lived Embassy worker tasks (`src/application/app_builder.rs:212-229`) plus the `async_main_task` supervisor (`src/main.rs:99-116`, spawned via `executor.run` in `src/main.rs:261-263`):
+`src/main.rs` initializes hardware, builds `RoasterControl` through `AppBuilder`, then starts one
+supervisor plus five long-lived Embassy tasks:
 
-1. **USB reader** — gathers bytes from native USB CDC and parses commands
-2. **UART reader** — gathers bytes from UART0 and parses commands
-3. **Control loop** — drains commands, reads sensors, updates control, feeds watchdog, emits telemetry (100 ms timer; real tick ≈ 310–330 ms with the MAX31856 conversion wait)
-4. **Dual output** — routes formatted output to active transport
-5. **Regression** — handles over-temperature regression runs on embedded targets
+1. **USB reader** — collects native USB CDC bytes and parses commands.
+2. **UART reader** — collects UART0 bytes and parses commands.
+3. **Control loop** — drains commands, reads sensors, updates control, feeds the watchdog, and
+   emits telemetry. The timer is 100 ms; a real tick is ≈310–330 ms because of the MAX31856
+   conversion wait.
+4. **Dual output** — routes formatted output to the active transport.
+5. **Regression** — runs explicit over-temperature regression checks on embedded targets.
 
-> F5.3 refactor note: the separate USB/UART queue-processor tasks were removed. Reader tasks now own both byte collection and command parsing directly — there is **one shared command channel** for both transports, no intermediate queue-processor stage. Each transport keeps only a byte-level event queue (a buffer, not a task).
+Both readers feed one shared command channel. Each transport has only a byte-level event queue;
+there is no intermediate queue-processor task.
 
-The system is wired through a `ServiceContainer` singleton that owns `RoasterControl` (async mutex), the artisan input, and the watchdog feeder. The command/output channels and the command multiplexer are module-level `statics` that `ServiceContainer` exposes via accessors.
+`ServiceContainer` is the process-wide singleton assembled before the executor starts. It owns the
+async-mutex `RoasterControl`, the Artisan input, and the watchdog feeder; the command/output
+channels and command multiplexer are module-level statics exposed through accessors.
+
+For the full model, read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and
+[`docs/CONTROL_LOOP.md`](docs/CONTROL_LOOP.md).
 
 ## Key Design Decisions
 
 | Decision | Rationale |
-|----------|-----------|
-| **TC4 protocol compatibility** | Artisan expects TC4-style serial responses. All responses must remain byte-identical. |
-| **Embassy async model** | Cooperative multitasking — `Send` bounds are critical; no blocking I/O in tasks. |
-| **Host/embedded split** | `embedded` feature for real hardware, `test` feature for host-side verification. |
-| **No persistence** | Roast state, telemetry, profiles are RAM-only (no storage layer). |
-| **Safety-first** | Multiple independent safety layers (watchdog, thermal cutoff, stale-temperature) — no single point of failure. |
+|---|---|
+| **TC4 wire compatibility** | Artisan expects TC4-style responses; wire bytes are a compatibility contract. |
+| **Embassy async model** | Cooperative multitasking with `Send` bounds and no blocking I/O inside tasks. |
+| **Host/embedded split** | `embedded` selects firmware hardware paths; `test` supplies host-side verification support. |
+| **No persistence** | Roast state, telemetry, and profiles are RAM-only. |
+| **Safety-first layering** | Watchdog, thermal cutoff, stale-data guard, and command gates are independent backstops. |
+| **Single command channel** | USB and UART share one parser/command path; the multiplexer selects the active transport. |
 
-## Project State
+## Current State
 
-**v0.0.1 Alpha** (in development on `develop`):
-- ✅ Firmware compiles and flashes to ESP32-C3
-- ✅ All hardware inits: SPI, MAX31856×2, SSR (5 Hz zero-cross), Fan (25 kHz LEDC), RTC WDT
-- ✅ USB CDC responds to Artisan `READ` with TC4 format
-- ✅ Control loop ticks at ≈ 310–330 ms (100 ms timer + 210 ms MAX31856 conversion wait)
- - ✅ All host tests pass (**735 as of 2026-09-09** — 502 lib + 233 integration, 0 failures with `--features test`; the regression numeric suite adds `--features regression`, see Quality Gates below)
- - ✅ Full-roast verification suite (`tests/full_roast_verification.rs`, 18 tests) — deterministic L1 simulation of complete roasts: preheat, charge dip, profile/fan-profile following, RoR/first-crack, all 6 safety backstops, STOP/cooldown, two consecutive roasts, plus the light-roast suite (A-TC4-D). Plus an L3 end-to-end pipeline test (real control-loop ticks over `simulated-sensors` curves) gated behind `--features simulated-sensors`
-
-**Recent architecture work (v5.4):**
-- RoasterControl decomposed into focused controllers (SensorController, ActuatorController — heater+fan together —, SafetyController, CommandDispatcher)
-- ServiceContainer as process-wide singleton (`get_instance()` + module statics for channels/multiplexer), assembled by `AppBuilder` before the executor starts
-- 24 clippy warnings fixed, 17 files quality-improved
-- All 735 host tests pass, ESP32 build warning-free
-
-**Hardware-readiness round (2026-08-21, audit informe 2026-08-21):**
-- `SsrControlBase::rearm()` + `Heater::rearm_hardware_status()`; explicit operator recovery (`PID;OFF`/`START`/`PREHEAT`/`StopRoast` via `clear_emergency_explicit` and `handle_stop`) re-arms the SSR availability state machine. There is no bare `OFF` token on the wire — `PID;OFF` parses to `ArtisanCommand::Stop` (`src/input/parser.rs` has no `OFF` arm). Internal stop paths never re-arm. New `no-heat-sense` cargo feature for builds without the GPIO1 current-sense circuit (guards in `ssr_logic.rs`). **M1-lite refactor**: `SsrControlBase`/`SsrError`/`SsrHardwareStatus`/`StatusGetters` moved to un-gated `src/hardware/ssr_logic.rs` (re-exported from `ssr.rs`) — the state machine now has 12 host unit tests including the recoverability property.
-- `src/logging/edge_log_gate.rs` (`EdgeLogGate`) — FAN-FLOOR (2 sites), "SSR cycle busy", and LEDC-GUARD timeouts now warn once per activation episode. The dedicated UART1 log sink remains deferred (needs bench validation).
-- Status LED is a real indicator — pure pattern logic in `src/hardware/status_led.rs` (host-tested), single owner stored in `ServiceContainer`, driven once per tick by the control loop. `enter_safe_shutdown` keeps `Peripherals::steal()` as documented fallback (app tasks are dead by then).
-- `Max31856::new_tolerant()` returns `(device, verified)`; `init_spi_sensors` degrades a single dead channel (BT-only / ET-only configs boot) and aborts only when BOTH channels are dead (`boot_policy` helper). `new()` keeps the hard-fail contract for HIL examples. Scripted SPI mock + 9 host tests.
-- Continuous `#` telemetry is **opt-in via `STREAM;ON`** (`ArtisanCommand::SetStreaming`, `#OK` ack, allowed while latched) and OFF by default — START/OT1/OT2/PID;SV no longer enable it. The `#DUMP` ring-buffer feed is decoupled from the stream flag (driven by `roast_logger::is_logging_active()`). Golden transcripts and pipeline soak stay green (soak sends STREAM;ON to keep the `#`-line validation exercised). Docs updated: PROTOCOL/HARDWARE/ARTISAN_CONNECTION/README.
-
-**Artisan compatibility audit (A-TC4, 2026-08-12):**
-- Internal safety traps now emit `ERR safety_fault <reason>` on the wire, once per latch event (`emergency_shutdown` in `roaster_control.rs`) — Artisan/automation no longer discovers latches only via rejected commands. The operator `STOP` path does not emit it.
-- Probe-stuck detector is two-stage in manual/software-PID mode (A-TC4-C): `ERR probe_stuck_warning` on the wire at 120 s of flat BT (no latch — a slow finish can legitimately hold BT flat), real latch at 300 s via `ERR safety_fault Probe stuck`. Firmware-PID mode keeps the original single-stage 120 s latch. The dead-probe backstop (Bug S1) stays closed in both modes.
-- Handshake commands `CHAN`/`UNITS`/`FILT` are accepted while the safety latch is armed (zero actuator side effects) — Artisan can reconnect to a latched device instead of looping on "Arduino could not set channels/units/filters". All re-energizing commands remain rejected while latched.
-- Golden-transcript replay suite (`tests/artisan_transcript_replay.rs` + `tests/fixtures/artisan_transcripts/*.txt`) pins the wire contract against real Artisan session bytes; `tests/pipeline_soak.rs` stress-tests the full pipeline; T-B4 covers byte-level interleave across two transports; degenerate PROFILE/FANPROFILE shapes tested at the control layer.
-- CI coverage job now instruments `regression` + `simulated-sensors` (previously the conversion math and L3 pipeline showed as uncovered).
-- **Light-roast verification (A-TC4-D, 2026-08-12):** the RoR guard is two-tier. Soft band (`0.5..=1.0 °C/s`, `MAX_BT_RATE_OF_RISE`..`MAX_BT_RATE_OF_RISE_HARD`) requires `ROR_SOFT_DEBOUNCE_LIMIT` (12) consecutive exceedances (~3.7 s) before latching — a ~3 s light-roast turnaround spike (0.6 °C/s) no longer false-trips. Hard band (> `1.0 °C/s`) keeps the original fast 3-tick latch. Both `check_bt_rate` and `check_rate_of_rise` use the same tiering (`tiered_ror_trip` in `src/control/controllers/sensor.rs`); constants are provisional pending HIL calibration. Manual/software-PID mode remains RoR-guard-disarmed by design (comms-idle + MAX_ROAST_TIME cover it).
+- Firmware compiles and flashes to ESP32-C3.
+- Hardware init covers SPI, both MAX31856 channels, SSR (5 Hz), fan (25 kHz), USB CDC, UART0, and
+  the RTC watchdog.
+- USB CDC responds to Artisan `READ` in TC4 format.
+- The control loop runs at the documented ≈310–330 ms real tick.
+- Host tests are green. The current command matrix and “last verified” snapshot live in
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+- Full-roast simulation, the L3 pipeline test, and Wokwi F1/F2/F3/F4/F5 scenarios exist; an
+  RFC2217-to-PTY bridge is available for connecting the real Artisan app to the simulation. F5
+  (`simulated-plant`) closes the heater/fan loop through `ThermalPlant`; `SIM` commands inject
+  faults, temperature overrides, charge drops, and freezes for negative scenarios. See
+  [`docs/SIMULATION.md`](docs/SIMULATION.md).
+- Real Artisan 4.0.2 has been validated against the Wokwi simulation (TC4 handshake, live
+  `READ`, `START` recording) including a full 696 s public medium-roast profile in F4; the desktop
+  app on physical hardware remains pending.
+- Pending: real thermocouple reads, real fan/heater control, and a real coffee roast. Do not
+  treat synthetic validation as electrical safety evidence.
 
 ## Known Constraints
 
-- `no_std` environment — no alloc, no standard library on target
-- Clippy config denies: `unwrap_used`, `expect_used`, `panic` in production code
-- GPIO9 is a strapping pin — external fan must not force invalid boot state
-- SPI MISO routed through GPIO5 (not GPIO2) to avoid FSPIQ strap conflict
-- Command queue intentionally small and rate-limited
-- Sensor timing pressure: MAX31856 conversion (210 ms) is slow relative to the 100 ms loop timer — the real tick is ≈ 310–330 ms
+- `no_std` target: no standard library. A 72 KiB heap allocator is initialized in `main`, so the
+  firmware is not allocation-free.
+- Clippy denies `unwrap_used`, `expect_used`, and `panic` in production code.
+- GPIO9 is a strapping pin; external fan circuitry must not force an invalid boot state.
+- SPI MISO uses GPIO5, not GPIO2, because GPIO2 is a boot-mode strap (and the native FSPIQ pin).
+- The command channel holds 16 entries and uses `try_send` backpressure only; there is no
+  per-tick command budget.
+- MAX31856 one-shot conversion (210 ms) dominates the control cadence.
 
-## Documentation Map
+## Documentation and Navigation
 
-Read these in order depending on what you need to do:
+- Canonical documentation index: [`docs/README.md`](docs/README.md).
+- Code navigation and change recipes: [`docs/FEATURE_MAP.md`](docs/FEATURE_MAP.md).
+- Build, flash, test, and quality-gate commands: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+- Baseline policy contract: [`.planning/quality/README.md`](.planning/quality/README.md).
+- Historical audits and fix-round chronology: [`docs/archive/README.md`](docs/archive/README.md).
 
-| If you need to... | Read this first |
-|---|---|
-| Understand the full system | `docs/ARCHITECTURE.md` |
-| Add/modify a serial command | `docs/PROTOCOL.md` |
-| Change pin assignments or hardware init | `docs/HARDWARE.md` |
-| Fix a bug | Investigate source code (current bug/risk notes live in code comments; see `docs/ARCHITECTURE.md` §13) |
-| Build, flash, test | `docs/DEVELOPMENT.md` |
-| Understand telemetry/STATUS fields | `docs/INSTRUMENTATION.md` |
-| Configure Artisan integration | `docs/ARTISAN_CONNECTION.md` |
-| Check compatibility boundaries | Review source code and test implementations |
-| Follow coding conventions | See `.planning/codebase/CONVENTIONS.md`, otherwise follow Rust best practices |
-| Run quality gates | `.planning/quality/README.md` |
-
-**Source layout:**
-- `src/main.rs` — Entry point (binary)
-- `src/lib.rs` — Library root (`no_std`)
-- `src/application/` — App orchestration, `AppBuilder`, `ServiceContainer`; contains 2 of the 5 Embassy tasks (control loop, dual output)
-- `src/control/` — `RoasterControl`, command handlers, PID, safety
-- `src/control/controllers/` — Focused controllers (Sensor, Actuator, Safety, Dispatch)
-- `src/control/handlers/` — Command handlers and artisans
-- `src/hardware/` — MAX31856, SSR, fan, UART, shared SPI
-- `src/hardware/sensors/` — Sensor implementations and conversions
-- `src/hardware/ssr.rs` + `ssr_stub.rs` — SSR control implementations (the `ssr/` subdirectory is empty); the pure state machine lives in un-gated `src/hardware/ssr_logic.rs`
-- `src/hardware/uart/` — UART communication (UART reader task)
-- `src/hardware/usb_cdc/` — USB CDC communication (USB reader task)
-- `src/input/` — Artisan command parser
-- `src/output/` — `ArtisanFormatter` + `MutableArtisanFormatter` (continuous-output state machine), `OutputError`; the `OutputController` flag lives in `src/control/abstractions.rs`
-- `src/config/` — Constants, `SystemStatus`, command enums
-- `src/error/` — `AppError` types
-- `src/logging/` — Logging infrastructure, telemetry, TRACE stream, roast ring buffer (`roast_logger.rs`)
-- `src/memory/` — Memory constants and strategy notes
-- `src/safety/` — Safety implementations, watchdogs, regression task
-- `src/common/` — Common utilities and shared functionality
-
-## Quality Gates
-
-```bash
-# Full baseline (fmt → clippy → test):
-# NB: the plain `cargo test --locked --lib --tests` command FAILS at link
-# time (`undefined symbol: _embassy_time_now`) — host tests need the `test`
-# feature (and the host target) so the Embassy time driver is provided.
-cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic && cargo test --target x86_64-unknown-linux-gnu --features test --lib --tests --no-fail-fast
-
-# Regression numeric suite (H-9): the strongest numeric tests
-# (sensor_conversion.rs — 19-bit two's-complement LSB math, fixture→fault
-# mapping) are gated `#![cfg(all(test, not(riscv32), feature = "regression"))]`
-# and are NOT part of the `--features test` gate above. Run them explicitly:
-cargo test --target x86_64-unknown-linux-gnu --features test --features regression --test sensor_conversion --no-fail-fast
-
-# Simulated-sensors pipeline (L3): real control-loop ticks over the synthetic
-# `simulated-sensors` temperature curves (wall clock). Includes the full
-# pipeline test `control_loop_tick_simulated_sensors_full_pipeline`:
-cargo test --target x86_64-unknown-linux-gnu --features test --features simulated-sensors --lib control_loop_tick_simulated
-
-# Embedded build:
-cargo build --release --target riscv32imc-unknown-none-elf --features embedded
-
-# All host tests:
-cargo test --target x86_64-unknown-linux-gnu --features test
-
-# Race check (strongest cross-test interference check on the shared
-# ServiceContainer channels):
-cargo test --target x86_64-unknown-linux-gnu --features test --lib --tests --test-threads=1 --no-fail-fast
-
-# Coverage (as CI): include regression + simulated-sensors, otherwise the
-# conversion math and the L3 pipeline show as uncovered:
-cargo llvm-cov --target x86_64-unknown-linux-gnu --features "test,regression,simulated-sensors" --no-fail-fast --lcov --output-path target/coverage/lcov.info
-```
+Do not duplicate command tables, pin maps, or STATUS schemas here. Put normative detail in the
+owner document and link to it.
 
 ---
 
-*Last updated: 2026-09-09. This file is the single source of truth for project context. If information here conflicts with other docs, update this file.*
+*Last updated: 2026-10-26. This file tracks current project state and agent-facing constraints,
+not historical change logs.*

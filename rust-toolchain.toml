@@ -1,4 +1,8 @@
 [toolchain]
-channel    = "stable"
-components = ["rust-src"]
-targets = ["riscv32imc-unknown-none-elf"]
+# Pinned for reproducible firmware builds. Keep this in sync with
+# `rust-version` in Cargo.toml, `docs/DEVELOPMENT.md`, and the CI workflows.
+# The esp-hal/esp-rtos stack requires rustc >= 1.95.0.
+channel    = "1.95.0"
+profile    = "minimal"
+components = ["rust-src", "clippy", "rustfmt"]
+targets    = ["riscv32imc-unknown-none-elf"]

@@ -54,6 +54,10 @@ impl TemperatureCommandHandler {
     ///
     /// PID controller output value
     pub fn get_pid_output(&mut self, bean_temp: f32, current_time: Instant) -> f32 {
+        // S7: millis truncated to u32 wrap every ~49.7 days of uptime. The
+        // single tick straddling the wrap sees `delta == 0`-style fallback
+        // (saturating_sub) and integrates one default cycle — benign, and
+        // the H1 gap clamp bounds any larger jump.
         self.pid_controller
             .compute_output(bean_temp, current_time.as_millis() as u32)
     }
@@ -82,6 +86,16 @@ impl TemperatureCommandHandler {
     /// Enable PID control
     pub fn enable_pid(&mut self) {
         self.pid_controller.enable();
+    }
+
+    /// N9: skip one derivative sample (PV channel switch), see `CoffeeRoasterPid::reset_derivative_history`.
+    pub fn reset_pid_derivative(&mut self) {
+        self.pid_controller.reset_derivative_history();
+    }
+
+    /// Bumpless manual→PID transfer, see `CoffeeRoasterPid::preload_integrator`.
+    pub fn preload_pid_integrator(&mut self, applied: f32, error: f32) {
+        self.pid_controller.preload_integrator(applied, error);
     }
 
     /// Expose the PID-enabled state so `enable_pid` in `CommandDispatcher`

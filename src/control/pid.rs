@@ -46,6 +46,8 @@ pub struct CoffeeRoasterPid {
     kd: f32,
     integrator: f32,
     last_error: f32,
+    /// PV of the previous sample (derivative on measurement).
+    last_pv: f32,
     /// `last_error` is only meaningful after the controller has observed
     /// at least one real sample. Before that, `(error - last_error) / dt`
     /// would be `(error - 0) / dt` — a massive derivative spike that
@@ -88,6 +90,7 @@ impl CoffeeRoasterPid {
             kd,
             integrator: 0.0,
             last_error: 0.0,
+            last_pv: 0.0,
             last_error_initialized: false,
             derivative_rate: 0.0,
             last_update_ms: None,
@@ -103,20 +106,28 @@ impl CoffeeRoasterPid {
     }
 
     /// Update PID gains in place, preserving `enabled`, `target`,
-    /// `output_min/max`, `cycle_time_ms` and `derivative_rate`; resets the
-    /// integrator and last-error baseline.
+    /// `output_min/max` and `cycle_time_ms`.
     ///
-    /// Rebuilding the whole controller would reset `enabled` and `target`,
-    /// leaving telemetry reporting the PID as active while `compute_output`
-    /// returns 0.0 and cuts the heater. Resetting the integrator here avoids
-    /// a one-tick I-term jump from the new gain on the already-accumulated error.
+    /// N3 (re-audit 2026-10-05): Artisan re-sends `PID;T` on every *PID ON*
+    /// press, so this must be bumpless. Unchanged gains are a no-op. A Ki
+    /// change rescales the integrator so the I contribution `ki·integrator`
+    /// is unchanged (Ki → 0 zeroes it). The derivative skips one sample so a
+    /// new Kd cannot kick on a stale slope.
     pub fn set_gains(&mut self, kp: f32, ki: f32, kd: f32) {
+        if kp == self.kp && ki == self.ki && kd == self.kd {
+            return;
+        }
+        if self.ki > 0.0 && ki > 0.0 {
+            self.integrator *= self.ki / ki;
+        } else {
+            self.integrator = 0.0;
+        }
         self.kp = kp;
         self.ki = ki;
         self.kd = kd;
-        self.integrator = 0.0;
         self.last_error = 0.0;
         self.last_error_initialized = false;
+        self.derivative_rate = 0.0;
     }
 
     /// Enable the controller, resetting integrator and derivative state.
@@ -132,6 +143,29 @@ impl CoffeeRoasterPid {
         self.derivative_rate = 0.0;
         self.last_update_ms = None;
         self.last_feedback = None;
+    }
+
+    /// Bumpless manual→PID transfer: seed the integrator so the first output
+    /// after a re-enable equals `applied` (the duty the heater is delivering
+    /// right now) instead of restarting from `kp * error`.
+    ///
+    /// No-op unless: the controller is enabled, `applied > 0`, `error >= 0`
+    /// (PV at or below the setpoint — never hold heat above target), `ki > 0`,
+    /// and the P term alone is below `applied`. The seeded I-term is at most
+    /// `output_max`, so it can never wind past the output clamp.
+    pub fn preload_integrator(&mut self, applied: f32, error: f32) {
+        if !self.enabled || !applied.is_finite() || !error.is_finite() {
+            return;
+        }
+        if applied <= 0.0 || error < 0.0 || self.ki <= 0.0 {
+            return;
+        }
+        let applied = applied.clamp(self.output_min, self.output_max);
+        let i_term = applied - self.kp * error;
+        if i_term <= 0.0 {
+            return;
+        }
+        self.integrator = i_term / self.ki;
     }
 
     /// Disable the controller; `compute_output` returns 0.0 while disabled.
@@ -158,9 +192,21 @@ impl CoffeeRoasterPid {
         self.last_feedback = Some(feedback);
     }
 
-    /// Set the PID cycle time in milliseconds (minimum 10).
+    /// Set the PID cycle time in milliseconds (minimum 10). N9: the next
+    /// derivative sample is skipped — the fallback `dt` changes with the
+    /// cycle time and must not be applied to the old `last_pv`.
     pub fn set_cycle_time(&mut self, ms: u32) {
         self.cycle_time_ms = ms.max(10);
+        self.reset_derivative_history();
+    }
+
+    /// N9 (re-audit 2026-10-05): forget the previous PV sample so the next
+    /// `compute_output` emits derivative 0 instead of a slope computed
+    /// against a stale or foreign sample (PV channel switch, long gap, cycle
+    /// time change). The integrator is untouched.
+    pub fn reset_derivative_history(&mut self) {
+        self.last_error_initialized = false;
+        self.derivative_rate = 0.0;
     }
 
     /// Set the output clamp range; values are clamped to `[0, 100]` and swapped if inverted.
@@ -211,7 +257,12 @@ impl CoffeeRoasterPid {
             return 0.0;
         }
 
-        let dt = self.delta_seconds(timestamp_ms);
+        let (dt, gap) = self.delta_seconds(timestamp_ms);
+        if gap {
+            // N9: a long gap (stale hold, latch, SSR unavailable) must not
+            // turn the stale `last_pv` into a one-tick derivative spike.
+            self.last_error_initialized = false;
+        }
         let error = self.target - current_temp;
 
         // Anti-windup also covers the PID's *own* output clamp, not just the
@@ -243,7 +294,10 @@ impl CoffeeRoasterPid {
         // surge). On the first tick seed `last_error = error` so the next
         // tick computes a real slope, and emit derivative = 0.0.
         let derivative = if self.last_error_initialized && dt > 0.0 {
-            let derivative = (error - self.last_error) / dt;
+            // Derivative on MEASUREMENT: -dPV/dt. Equal to d(error)/dt while
+            // the setpoint is constant, but a setpoint step (PID;SV, profile
+            // ramp) no longer kicks the output.
+            let derivative = -(current_temp - self.last_pv) / dt;
             self.derivative_rate = derivative;
             derivative
         } else {
@@ -255,6 +309,7 @@ impl CoffeeRoasterPid {
         };
 
         self.last_error = error;
+        self.last_pv = current_temp;
         self.last_error_initialized = true;
         self.saturation_active = self
             .last_feedback
@@ -270,19 +325,34 @@ impl CoffeeRoasterPid {
     }
 
     /// Seconds since the last update, falling back to `cycle_time_ms` when unknown.
-    fn delta_seconds(&self, timestamp_ms: u32) -> f32 {
+    ///
+    /// Gaps longer than a couple of control cycles (safety latch, SSR
+    /// unavailable, stale-data hold — H1) restart the timing instead of
+    /// integrating: a 60 s latch with 10 °C of error must not add
+    /// 600 °C·s to the integrator in a single post-recovery tick.
+    /// Returns `(dt, gap)`: `gap` is true when the fallback was taken because
+    /// the last update is older than `max(2·cycle, 2 s)` (N9).
+    fn delta_seconds(&self, timestamp_ms: u32) -> (f32, bool) {
         let default_seconds = self.cycle_time_ms as f32 / 1000.0;
+        // saturating: a huge configured cycle time (PID;CT u32::MAX, S3)
+        // must not overflow this computation.
+        let max_gap_ms = self.cycle_time_ms.saturating_mul(2).max(2_000);
 
         if let Some(last_ms) = self.last_update_ms {
-            let delta = timestamp_ms.saturating_sub(last_ms);
+            // Q2 (core audit 2026-10-09): modular subtraction across the u32
+            // millis wrap (~49.7 days) — the delta is real elapsed time.
+            let delta = timestamp_ms.wrapping_sub(last_ms);
+            if delta > max_gap_ms {
+                return (default_seconds, true);
+            }
             if delta == 0 {
-                return default_seconds;
+                return (default_seconds, false);
             }
 
-            return (delta as f32) / 1000.0;
+            return ((delta as f32) / 1000.0, false);
         }
 
-        default_seconds
+        (default_seconds, false)
     }
 
     /// Anti-windup gate: integrate only while actuator feedback is not saturated.
@@ -313,8 +383,8 @@ impl CoffeeRoasterPid {
         // so the output must NOT be re-clamped to the actuator's previously
         // applied value here — that would pin the output to the first slew
         // step (~5%) for the whole roast. The actuator's own slew-rate limiter
-        // (`SSR_SLEW_RATE_PER_SEC = 50.0`, ~5%/tick) physically bounds how
-        // fast the heater can ramp up. The PID now always returns its MV
+        // (`SSR_SLEW_RATE_PER_SEC = 50.0`, ≈15.5 %/tick at the ~310 ms
+        // control cadence) physically bounds how fast the heater can ramp up. The PID now always returns its MV
         // clamped to [output_min, output_max]; the actuator decides how much
         // to apply. The PID rises, but does not wind up, because the
         // integrator stops accumulating while the actuator is saturated
@@ -339,6 +409,106 @@ impl CoffeeRoasterPid {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn cycle_time_change_reseeds_derivative() {
+        let mut pid = CoffeeRoasterPid::with_gains(0.0, 0.0, 1.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        let _ = pid.compute_output(90.0, 0);
+        let _ = pid.compute_output(89.0, 1000);
+        assert!((pid.derivative_value() - 1.0).abs() < 1e-4);
+        pid.set_cycle_time(5000);
+        let _ = pid.compute_output(80.0, 2000); // would read 9 °C/s without the re-seed
+        assert_eq!(pid.derivative_value(), 0.0);
+        let _ = pid.compute_output(79.0, 3000);
+        assert!(
+            (pid.derivative_value() - 1.0).abs() < 1e-4,
+            "real slope resumes one sample later"
+        );
+    }
+
+    #[test]
+    fn long_gap_reseeds_derivative() {
+        let mut pid = CoffeeRoasterPid::with_gains(0.0, 0.0, 1.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        let _ = pid.compute_output(90.0, 0);
+        let _ = pid.compute_output(90.0, 100);
+        // 60 s gap (> max(2·CT, 2000) ms); PV moved 20 °C meanwhile.
+        let out = pid.compute_output(70.0, 60_100);
+        assert_eq!(
+            pid.derivative_value(),
+            0.0,
+            "a gap must not produce a 200 °C/s derivative"
+        );
+        assert_eq!(out, 0.0);
+    }
+
+    #[test]
+    fn reset_derivative_history_skips_exactly_one_sample() {
+        let mut pid = CoffeeRoasterPid::with_gains(0.0, 0.0, 1.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        let _ = pid.compute_output(90.0, 0);
+        let _ = pid.compute_output(89.0, 1000);
+        pid.reset_derivative_history();
+        let _ = pid.compute_output(40.0, 2000); // PV channel switched (ET → BT)
+        assert_eq!(pid.derivative_value(), 0.0);
+        let _ = pid.compute_output(39.0, 3000);
+        assert!((pid.derivative_value() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn set_gains_unchanged_is_a_no_op_and_ki_change_keeps_i_contribution() {
+        let mut pid = CoffeeRoasterPid::with_gains(1.0, 0.1, 0.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        for i in 0..10u32 {
+            let _ = pid.compute_output(95.0, i * 100);
+        }
+        let i0 = pid.integrator_value();
+        assert!(i0 > 0.0);
+        pid.set_gains(1.0, 0.1, 0.0);
+        assert_eq!(
+            pid.integrator_value(),
+            i0,
+            "unchanged gains must not touch the integrator"
+        );
+        pid.set_gains(1.0, 0.2, 0.0);
+        assert!(
+            (pid.integrator_value() - i0 / 2.0).abs() < 1e-5,
+            "I contribution preserved"
+        );
+        pid.set_gains(1.0, 0.0, 0.0);
+        assert_eq!(pid.integrator_value(), 0.0, "Ki = 0 zeroes the integrator");
+    }
+
+    #[test]
+    fn setpoint_step_does_not_kick_derivative() {
+        let mut pid = CoffeeRoasterPid::with_gains(2.0, 0.0, 20.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        let _ = pid.compute_output(90.0, 0);
+        let _ = pid.compute_output(90.0, 100);
+        pid.set_target(150.0).unwrap(); // SV step, PV unchanged
+        let out = pid.compute_output(90.0, 200);
+        assert_eq!(pid.derivative_value(), 0.0);
+        assert!(
+            (out - 100.0).abs() < 1e-3,
+            "P only (2*60=120 → clamp 100), got {out}"
+        );
+    }
+
+    #[test]
+    fn falling_pv_gives_positive_derivative() {
+        let mut pid = CoffeeRoasterPid::with_gains(0.0, 0.0, 1.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        let _ = pid.compute_output(90.0, 0);
+        let _ = pid.compute_output(89.0, 1000); // PV falls 1 °C/s
+        assert!((pid.derivative_value() - 1.0).abs() < 1e-3);
+    }
 
     proptest! {
         // a) PID output always clamped to [output_min, output_max]
@@ -622,6 +792,28 @@ mod tests {
         assert!(pid.is_saturation_active());
     }
 
+    #[test]
+    fn long_gap_does_not_integrate_error_times_gap() {
+        // H1: a 60 s gap (safety latch, SSR unavailable, stale hold) must
+        // integrate at most one default cycle — not error × 60 s.
+        let mut pid = CoffeeRoasterPid::with_gains(2.0, 0.25, 0.05);
+        pid.enable();
+        pid.set_target(225.0).unwrap();
+
+        pid.compute_output(225.0, 0);
+        pid.update_feedback(PidFeedback::new(0.0, 0.0, false));
+        let before = pid.integrator_value();
+
+        pid.compute_output(215.0, 60_000);
+        let after = pid.integrator_value();
+        // error 10 °C × default dt 0.1 s = 1.0 °C·s; the buggy behavior
+        // added 10 × 60 = 600 °C·s.
+        assert!(
+            (after - before - 1.0).abs() < 0.01,
+            "H1: 60 s gap must integrate one cycle only, before={before} after={after}"
+        );
+    }
+
     // ── Anti-windup must see the PID's own output clamp ──────────
     //
     // Steady state at output_max with no actuator saturation feedback: the
@@ -685,6 +877,24 @@ mod tests {
         assert!(
             min_integrator >= -1000.0,
             "B6: integrator must be anti-windup bounded (negative rail), min={min_integrator}"
+        );
+    }
+
+    #[test]
+    fn q2_ms_wrap_measures_the_wrapped_delta() {
+        // u32 millis wrap (~49.7 days): the delta across the wrap is real
+        // elapsed time, not zero.
+        let mut pid = CoffeeRoasterPid::with_gains(0.0, 0.1, 0.0);
+        pid.enable();
+        pid.set_target(100.0).unwrap();
+        let _ = pid.compute_output(90.0, u32::MAX - 500);
+        let i0 = pid.integrator_value();
+        let _ = pid.compute_output(90.0, 200);
+        let want = 10.0 * (200u32.wrapping_sub(u32::MAX - 500) as f32 / 1000.0);
+        assert!(
+            (pid.integrator_value() - i0 - want).abs() < 1e-4,
+            "Q2: wrapped delta must be 701 ms, integrator={}",
+            pid.integrator_value()
         );
     }
 }

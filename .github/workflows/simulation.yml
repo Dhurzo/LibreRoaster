@@ -1,0 +1,81 @@
+name: Simulation
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, not nightly: the Free plan allows 50 simulation minutes in a
+    # rolling 30-day window, and a full manifest run costs roughly 6 minutes.
+    - cron: '0 6 * * 1'
+
+# One run at a time per ref: a manual dispatch landing on top of the weekly
+# schedule would double-spend the Free-plan simulation budget and fight over
+# the same target/ cache.
+concurrency:
+  group: simulation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wokwi:
+    name: Wokwi scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      WOKWI_CLI_TOKEN: ${{ secrets.WOKWI_CLI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rust-src
+          targets: riscv32imc-unknown-none-elf
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install espflash
+        run: cargo install espflash --locked --version 4.3.0
+
+      # wokwi-cli stays unconditional: the custom MAX31856 chip wasm is not
+      # committed, so even the token-free build path needs it to compile the
+      # chip for the heat-sense scenarios.
+      - name: Install wokwi-cli
+        run: |
+          curl -fsSL https://wokwi.com/ci/install.sh | sh -s -- 0.29.0
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/bin:$PATH"
+          command -v wokwi-cli
+          wokwi-cli --version
+
+      - name: Check Wokwi token
+        id: token
+        run: |
+          if [ -z "${WOKWI_CLI_TOKEN}" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WOKWI_CLI_TOKEN is not configured; skipping Wokwi scenario runs."
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Without a token the scenario runs cannot execute, but the job must not
+      # degrade to a no-op: --build-only still builds every feature set and
+      # verifies the prepared images against the manifest — the token-free
+      # check the runner documents for ordinary CI. This keeps the weekly run
+      # meaningful on forks and after a token expires.
+      - name: Build scenario images (token-free verification)
+        if: steps.token.outputs.available != 'true'
+        run: ./scripts/sim-wokwi-check.sh --build-only
+
+      - name: Run Wokwi scenarios
+        if: steps.token.outputs.available == 'true'
+        run: ./scripts/sim-wokwi-check.sh --all
+
+      - name: Upload Wokwi artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: wokwi-simulation-${{ github.run_id }}
+          path: target/wokwi/**
+          if-no-files-found: warn
+          retention-days: 14

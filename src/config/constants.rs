@@ -74,11 +74,12 @@ pub const SSR_DUTY_TOLERANCE_TICKS: u16 = 128;
 /// non-zero-cross-synchronised LEDC output, a ~2.4 ms ON pulse (193 ticks)
 /// only coincides with a zero crossing ~25-30 % of the time, so a zero-cross
 /// SSR fires erratically at very low commanded power. The floor is one AC
-/// half-cycle (10 ms ≈ 820 ticks at 14-bit / 5 Hz) so a zero-cross SSR
+/// half-cycle (10 ms ≈ 819 ticks at 14-bit / 5 Hz) so a zero-cross SSR
 /// reliably lands at least one half-cycle of mains on every active PWM
 /// period, giving a deterministic minimum delivered power. Use 1639 (a full
 /// 20 ms mains cycle) if DC bias across the mains is a concern on the target SSR.
-pub const SSR_MIN_DUTY_TICKS: u16 = 820;
+/// 5 % of 14 bits = 819 ticks ≈ 9.99 ms — still one 50 Hz half-cycle (within 0.1 %), which makes the 5 % UP/DOWN step deliverable. 1–4 % still snap to 0.
+pub const SSR_MIN_DUTY_TICKS: u16 = 819;
 
 pub const DEFAULT_TARGET_TEMP: f32 = 225.0;
 // `MAX_TEMP` feeds `MAX_TARGET_TEMP`, so editing it changes what
@@ -93,6 +94,13 @@ pub const MAX_VALID_TEMP: f32 = 350.0;
 /// Sensor conversion (~210 ms, `MAX31856_CONVERSION_TIME_MS`) exceeds this
 /// interval; see stale-data guard in `update_control()` (`TEMP_VALIDITY_TIMEOUT_MS`).
 pub const PID_SAMPLE_TIME_MS: u32 = 100;
+/// Lowest accepted `PID;CT` cycle time in milliseconds. Anything shorter has
+/// no regulatory value and would run the PID on the same sensor sample.
+pub const PID_CYCLE_TIME_MIN_MS: u32 = 10;
+/// Highest accepted `PID;CT` cycle time in milliseconds. Beyond this the
+/// throttle stops recomputing the PID between control-loop ticks, freezing
+/// regulation on the last output.
+pub const PID_CYCLE_TIME_MAX_MS: u32 = 60_000;
 /// MAX31856 thermocouple read time in milliseconds (legacy interval).
 /// Kept for API compatibility; the real one-shot wait is
 /// `MAX31856_CONVERSION_TIME_MS` (210 ms). Exceeds `PID_SAMPLE_TIME_MS`;
@@ -108,14 +116,45 @@ pub const TEMPERATURE_READ_INTERVAL_MS: u32 = 160;
 pub const MAX31856_CONVERSION_TIME_MS: u64 = 210;
 
 /// Safety: over-temperature emergency cutoff in °C.
-/// Triggers `emergency_shutdown("Overtemp")`. 40 °C below `MAX_TEMP` (300 °C)
-/// and 90 °C below `MAX_VALID_TEMP` (350 °C); 35 °C above the default
-/// target (225 °C) to avoid false trips on dark-roast profiles. See
-/// `SafetyController::check_overtemp` and `roaster_control::update_control`.
+/// Triggers `emergency_shutdown("Over-temperature detected")` (or
+/// `"Temperature exceeds valid range"` for out-of-band samples). 40 °C below
+/// `MAX_TEMP` (300 °C) and 90 °C below `MAX_VALID_TEMP` (350 °C); 35 °C above
+/// the default target (225 °C) to avoid false trips on dark-roast profiles.
+/// See `roaster_control::update_control` and
+/// `SensorController::update_temperatures`.
 pub const OVERTEMP_THRESHOLD: f32 = 260.0;
+/// Over-temperature emergency cutoff for the ENVIRONMENT (ET) probe, in °C.
+/// ET reads drum air / exhaust / heater outlet depending on probe placement
+/// and legitimately runs hotter than BT; sharing BT's 260 °C cutoff aborted
+/// normal roasts (F-C1, audit 2026-10-05). PROVISIONAL: measure the real ET
+/// peak of the machine on the bench (preheat + dark roast) and keep at least
+/// 20 °C of margin above it.
+pub const ET_OVERTEMP_THRESHOLD: f32 = 300.0;
+const _: () = {
+    assert!(ET_OVERTEMP_THRESHOLD >= OVERTEMP_THRESHOLD);
+    assert!(ET_OVERTEMP_THRESHOLD <= MAX_TEMP);
+    assert!(ET_OVERTEMP_THRESHOLD < MAX_VALID_TEMP);
+};
+/// Minimum gap (°C) between the highest PID setpoint and the over-temperature
+/// cutoff of the channel the PID regulates. A setpoint at the cutoff would
+/// latch the emergency on the first overshoot.
+pub const TARGET_OVERTEMP_MARGIN_C: f32 = 10.0;
+
+/// Highest setpoint the firmware PID may chase on `pid_channel`
+/// (1 = ET, anything else = BT, the conservative default).
+pub fn max_pid_target_for_channel(pid_channel: u8) -> f32 {
+    if pid_channel == 1 {
+        ET_OVERTEMP_THRESHOLD - TARGET_OVERTEMP_MARGIN_C
+    } else {
+        OVERTEMP_THRESHOLD - TARGET_OVERTEMP_MARGIN_C
+    }
+}
+const _: () = assert!(DEFAULT_TARGET_TEMP <= OVERTEMP_THRESHOLD - TARGET_OVERTEMP_MARGIN_C);
 /// Maximum age of a temperature sample before the PID treats it as stale
-/// and forces a safety hold. Covers ~3 ticks of missed sensor reads
-/// (`CONTROL_LOOP_TICK_MS` ≈ 310 ms).
+/// and forces a safety hold. Tolerates 2 fully-missed ticks (H9): the sample
+/// is stamped BEFORE the 210 ms conversion wait, so at the ~310 ms cadence
+/// the age at the check is n·≈320 ms + ≈210 ms — 2 misses ≈ 850 ms (held),
+/// 3 misses ≈ 1170 ms (latch). Raise to 1300 to really cover ~3 misses.
 pub const TEMP_VALIDITY_TIMEOUT_MS: u32 = 1000;
 
 /// Bean temperature (°C) below which the post-STOP cooldown fan latch
@@ -125,13 +164,15 @@ pub const TEMP_VALIDITY_TIMEOUT_MS: u32 = 1000;
 /// 100% every tick regardless of the manual setting or fan profile.
 pub const COOLING_RELEASE_BEAN_TEMP_C: f32 = 60.0;
 
-/// Soft RoR guard threshold in °C/s (0.5 °C/s = 30 °C/min). Rates between
-/// this value and `MAX_BT_RATE_OF_RISE_HARD` — the band where aggressive
-/// light-roast turnarounds legitimately live for a few seconds — latch only
-/// after `ROR_SOFT_DEBOUNCE_LIMIT` consecutive ticks. Above this threshold
-/// during active heating indicates a possible runaway heater, stuck SSR, or
-/// thermocouple failure.
-pub const MAX_BT_RATE_OF_RISE: f32 = 0.5;
+/// Soft RoR guard threshold in °C/s (0.75 °C/s = 45 °C/min). Rates between
+/// this value and `MAX_BT_RATE_OF_RISE_HARD` latch only after
+/// `ROR_SOFT_DEBOUNCE_LIMIT` consecutive ticks. Calibrated (H6b) so
+/// aggressive light-roast turnarounds (peaks 30–35 °C/min ≈ 0.5–0.6 °C/s)
+/// stay tolerated, while a sustained marginal climb still aborts. A genuine
+/// runaway crosses into the hard band quickly, and the overtemp backstop
+/// (260 °C) covers slow climbs below this threshold. Provisional pending
+/// hardware calibration (HIL).
+pub const MAX_BT_RATE_OF_RISE: f32 = 0.75;
 /// Hard RoR guard threshold in °C/s (1.0 °C/s = 60 °C/min). No legitimate
 /// roast phase sustains this: rates above it latch after the FAST debounce
 /// (`ROR_EXCEEDED_CONSECUTIVE_LIMIT`). Both thresholds are provisional
@@ -148,12 +189,6 @@ pub const ROR_EXCEEDED_CONSECUTIVE_LIMIT: u8 = 3;
 /// Provisional pending hardware calibration (HIL).
 pub const ROR_SOFT_DEBOUNCE_LIMIT: u8 = 12;
 
-/// Probe-stuck detector — the heater output at or above this percentage
-/// arms the detector: a heater this hot must move the BT probe. If a probe
-/// holds a flat temperature while the heater runs this hot for
-/// `PROBE_STUCK_TIMEOUT_SECS`, the thermocouple is shorted or broken and
-/// `emergency_shutdown("Probe stuck")` fires.
-pub const PROBE_STUCK_HEATER_MIN_PCT: f32 = 50.0;
 /// The BT reading must vary by more than this many °C to count as a
 /// live probe. A shorted thermocouple reads a flat ~0 °C — a VALID
 /// temperature with no MAX31856 fault bit; a broken probe holds any flat
@@ -176,14 +211,36 @@ pub const PROBE_STUCK_TIMEOUT_SECS: u64 = 120;
 pub const PROBE_STUCK_MANUAL_LATCH_SECS: u64 = 300;
 /// The detector disarms while the PID is legitimately REGULATING within
 /// this many °C of the setpoint. A stable roast holds BT nearly flat by design (that is the PID's job), and on a cold ambient /
-/// big drum the equilibrium duty can sit at or above
-/// `PROBE_STUCK_HEATER_MIN_PCT` — without this margin a healthy steady-state
+/// big drum the equilibrium duty can sit at high output
+/// — without this margin a healthy steady-state
 /// roast would trip a false "Probe stuck" emergency. The stuck-probe
 /// signature is a flat BT FAR from the target the loop is chasing (a shorted
 /// thermocouple reads ~0 °C against a 200 °C setpoint); near the target,
 /// flat BT is expected control behaviour. Manual mode (`pid_enabled =
 /// false`) has no regulation target, so it stays fully armed.
 pub const PROBE_STUCK_TARGET_MARGIN_C: f32 = 5.0;
+/// Manual-mode probe-stuck exemption: BT must be above this to count as a
+/// plausible equilibrium hold (a shorted thermocouple reads near the cold junction).
+pub const PROBE_STUCK_EQUILIBRIUM_MIN_BT_C: f32 = 60.0;
+/// Manual-mode probe-stuck exemption: ET must have stayed within this band since
+/// the BT anchor was set. A dead BT with a moving ET is a dead probe; both flat is equilibrium.
+pub const PROBE_STUCK_ET_FLAT_C: f32 = 3.0;
+/// Firmware-PID mode only (N4, re-audit 2026-10-05): the hot-equilibrium
+/// exemption (BT and ET both flat, BT > 60 °C) is BOUNDED. With both probes
+/// frozen hot nothing else can end the roast before the time budget (60 min
+/// for a `PID;ON` session), so after this many seconds of exempt plateau with
+/// the heater at or above `PROBE_STUCK_PID_PLATEAU_MIN_DUTY_PCT` the firmware
+/// emits `ERR probe_stuck_warning` ...
+pub const PROBE_STUCK_PID_PLATEAU_WARN_SECS: u64 = 300;
+/// ... and after this many seconds it latches "Probe stuck". A real plateau
+/// more than 5 °C below the setpoint at ≥ 50 % heater for 10 minutes means
+/// the drum cannot reach the setpoint. Manual mode keeps the unbounded
+/// exemption (operator present, R2).
+pub const PROBE_STUCK_PID_PLATEAU_LATCH_SECS: u64 = 600;
+/// Heater duty (%) from which the PID-mode plateau bound counts.
+pub const PROBE_STUCK_PID_PLATEAU_MIN_DUTY_PCT: f32 = 50.0;
+const _: () = assert!(PROBE_STUCK_PID_PLATEAU_WARN_SECS < PROBE_STUCK_PID_PLATEAU_LATCH_SECS);
+const _: () = assert!((PROBE_STUCK_PID_PLATEAU_LATCH_SECS as u32) < MAX_ROAST_TIME_SECS);
 /// Contract: max ms to wait for SSR current-sense confirmation before flagging `NotDetected`/`Error`.
 pub const SSR_DETECTION_TIMEOUT_MS: u32 = 100;
 /// Number of retry attempts to turn off the heater during emergency shutdown.
@@ -257,23 +314,33 @@ pub enum ArtisanCommand {
     ReadStatus,
     /// `STATUS`/`#` — request an extended status report.
     StatusReport,
-    /// `START` — begin a roast.
+    /// `START` — begin a roast (deliberate re-energize: clears a latched
+    /// emergency/fault via `clear_emergency_explicit`).
     StartRoast,
+    /// `PID;ON` (or `PID,ON`) — enable firmware PID. Unlike `START`, this
+    /// NEVER clears a safety latch: while `fault_condition` is armed the
+    /// command is rejected, so an automatic Artisan event (e.g. pidOnCHARGE)
+    /// cannot re-energize the heater without an operator decision (H11).
+    PidOn,
     /// `OT1` — set heater output directly (manual %, 0-100).
     SetHeater(u8),
     /// `OT2` — set fan output directly (manual %, 0-100).
     SetFan(u8),
     /// `OT2` with ramp flag — set fan speed with ramp enable.
     SetFanSpeed(u8, bool),
-    /// `STOP` — terminate the roast (operator-initiated).
+    /// `PID;OFF` (or `PID,OFF`) — terminate the roast AND clear a latched
+    /// emergency/fault (operator recovery to `Idle`).
     Stop,
-    /// `ESTOP` — operator emergency stop.
+    /// `STOP` — operator emergency stop: cuts heat, forces fan 100 %, and
+    /// arms the safety latch (recovery only via `PID;OFF`).
     EmergencyStop,
     /// Increment heater output one step.
     IncreaseHeater,
     /// Decrement heater output one step.
     DecreaseHeater,
-    /// `CHAN` — configure reported channel count.
+    /// `CHAN;<code>` — Artisan's channel request. The value is not a plain
+    /// polling rate: its last two digits select the CH3/CH4 mask, and the
+    /// emitter keeps its own cadence. Recorded for observability only.
     Chan(u16),
     /// `UNITS` — select temperature display units.
     Units(bool),
@@ -301,14 +368,144 @@ pub enum ArtisanCommand {
     SetPidOutputLimits(f32, f32), // PID;LIMIT;0;100 — min/max output %
     /// STREAM;ON/OFF — enable or disable the spontaneous `#` telemetry stream.
     SetStreaming(bool), // STREAM;ON / STREAM;OFF
+    /// `CHARGE` / `CHARGE;<grams>` — bean charge marker sent by Artisan's
+    /// CHARGE event button (DIFF E1). Pure marker: never changes heater or
+    /// fan. `None` when no (or a zero) batch weight was given.
+    Charge(Option<u16>),
+    /// `DROP` — bean drop marker sent by Artisan's DROP event button (DIFF E1).
+    /// Pure marker: ends RoR-follow and re-arms charge detection for the next
+    /// batch; never changes heater or fan.
+    Drop,
+    /// `RORPROFILE;t,ror;...` — load a rate-of-rise profile (DIFF E3). The
+    /// payload is staged in the parser FIFO, like `PROFILE`.
+    SetRorProfile,
+    /// `RORPROFILE;OFF` — unload the RoR profile and stop RoR-follow (DIFF E3).
+    ClearRorProfile,
+    /// `TUNE;...` — step-test PID autotune (DIFF E4).
+    Tune(TuneCommand),
+    /// `SIM;...` — synthetic-source control (only with `simulated-sensors`).
+    Sim(SimCommand),
+}
+
+/// Sub-commands of the `SIM` simulation-control command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SimCommand {
+    /// `SIM;STATUS` — report plant/probe state.
+    Status,
+    /// `SIM;RESET` — reset the synthetic source and clear injected faults.
+    Reset,
+    /// `SIM;FAULT;<bean_mask>;<env_mask>` — inject MAX31856 fault bits.
+    Fault { bean: u8, env: u8 },
+    /// `SIM;CHARGE;<drop_c>` — cold-bean charge into the thermal plant.
+    Charge(f32),
+    /// `SIM;TEMP;<bt>;<et>` — hard temperature override.
+    Temp { bean: f32, env: f32 },
+    /// `SIM;TEMP;OFF` — clear the temperature override.
+    ClearTemp,
+    /// `SIM;FREEZE;ON|OFF` — freeze/unfreeze evolution.
+    Freeze(bool),
+}
+
+/// Sub-commands of `TUNE` (DIFF E4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuneCommand {
+    /// `TUNE;<step%>` — start a step test `step` % above the current manual
+    /// heater duty.
+    Start(u8),
+    /// `TUNE;ABORT` — stop a running test (heater returns to the manual value).
+    Abort,
+    /// `TUNE;UNLOCK` — accept `PID;T` gains from Artisan again.
+    Unlock,
+    /// `TUNE;STATUS` — report the last result (`#TUNE ...` line).
+    Status,
 }
 
 pub const MAX_PROFILE_SETPOINTS: usize = 16;
-// The bounded channel (ARTISAN_CMD_CHANNEL_SIZE = 16) caps the work per tick;
-// the per-tick budget equals the channel size so every command the channel
-// can hold is also processed in the same tick (the emergency bypass stays).
-pub const MAX_COMMANDS_PER_TICK: usize =
-    crate::application::service_container::ARTISAN_CMD_CHANNEL_SIZE;
+
+/// Highest RoR (°C/min) a profile point may request. Stays well below the
+/// soft RoR safety guard (`MAX_BT_RATE_OF_RISE` = 0.75 °C/s = 45 °C/min).
+pub const ROR_PROFILE_MAX_C_PER_MIN: f32 = 30.0;
+/// Lowest RoR (°C/min) a profile point may request (X1, audit 2026-10-06).
+/// While RoR-follow ramps, the probe-stuck detector is armed and expects BT
+/// to move more than `PROBE_STUCK_VARIATION_C` (1 °C) within
+/// `PROBE_STUCK_TIMEOUT_SECS` (120 s); 1 °C/min gives 2 °C in that window.
+/// A flatter "ramp" is a stalled roast, not a profile.
+pub const ROR_PROFILE_MIN_C_PER_MIN: f32 = 1.0;
+const _: () = assert!(
+    ROR_PROFILE_MIN_C_PER_MIN * (PROBE_STUCK_TIMEOUT_SECS as f32) / 60.0
+        >= 2.0 * PROBE_STUCK_VARIATION_C
+);
+/// One RoR profile point: `ror_c_per_min` at `time_secs` after the charge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RorPoint {
+    pub time_secs: u32,
+    pub ror_c_per_min: f32,
+}
+
+/// Piecewise-linear RoR profile (°C/min against seconds since charge).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RorProfile {
+    pub points: heapless::Vec<RorPoint, MAX_PROFILE_SETPOINTS>,
+}
+
+impl RorProfile {
+    /// Empty profile.
+    pub fn new() -> Self {
+        Self {
+            points: heapless::Vec::new(),
+        }
+    }
+
+    /// Reject empty profiles, non-finite or out-of-range RoR values, and
+    /// times that are not strictly increasing.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.points.is_empty() {
+            return Err("ror_profile_empty");
+        }
+        let mut prev_time: Option<u32> = None;
+        for p in self.points.iter() {
+            if !p.ror_c_per_min.is_finite()
+                || p.ror_c_per_min < ROR_PROFILE_MIN_C_PER_MIN
+                || p.ror_c_per_min > ROR_PROFILE_MAX_C_PER_MIN
+            {
+                return Err("ror_profile_value_out_of_range");
+            }
+            if let Some(t) = prev_time {
+                if p.time_secs <= t {
+                    return Err("ror_profile_time_not_increasing");
+                }
+            }
+            prev_time = Some(p.time_secs);
+        }
+        Ok(())
+    }
+
+    /// RoR (°C/min) at `elapsed_secs`, linearly interpolated. Holds the first
+    /// value before the first point and the last value after the last one.
+    /// Returns 0.0 for an empty profile or a non-finite/negative input.
+    pub fn ror_at(&self, elapsed_secs: f32) -> f32 {
+        let Some(first) = self.points.first() else {
+            return 0.0;
+        };
+        if !elapsed_secs.is_finite() || elapsed_secs <= first.time_secs as f32 {
+            return first.ror_c_per_min;
+        }
+        for pair in self.points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (ta, tb) = (a.time_secs as f32, b.time_secs as f32);
+            if elapsed_secs <= tb {
+                let frac = (elapsed_secs - ta) / (tb - ta);
+                return a.ror_c_per_min + (b.ror_c_per_min - a.ror_c_per_min) * frac;
+            }
+        }
+        self.points.last().map(|p| p.ror_c_per_min).unwrap_or(0.0)
+    }
+}
+// BUG-2d-2 (audit 2026-10-04): there is NO per-tick command budget —
+// `drain_commands` (application/tasks.rs) processes the whole
+// `ARTISAN_CMD_CHANNEL_SIZE` channel every tick. The deleted
+// `MAX_COMMANDS_PER_TICK` constant described a mechanism that never
+// existed; do not reintroduce it without pairing it with a real loop bound.
 // The threshold is probe-attainable: the real sampling window is
 // `CHARGE_HISTORY_CAPACITY × CHARGE_SAMPLE_TICK_DIV × CONTROL_LOOP_TICK_MS`
 // ≈ 3.1 s, so 6.0 °C fires on a ≥ ~1.9 °C/s drop — comfortably inside the
@@ -360,7 +557,23 @@ pub const CHARGE_SAMPLE_TICK_DIV: u8 = {
 /// Maximum allowed roast duration in seconds (30 minutes).
 /// If exceeded during an active roast, emergency shutdown is triggered.
 /// This is a safety backstop — Artisan normally controls roast duration via STOP.
+///
+/// The budget anchors to `START`/`PROFILE` (`profile_start_time`). A manual
+/// (OT1-driven, no `START`) heat session — preheat plus back-to-back batches —
+/// is capped separately by `MAX_MANUAL_HEAT_SESSION_SECS` (H2): a drum needs
+/// 15–30 min of preheat, which must not consume the roast budget.
 pub const MAX_ROAST_TIME_SECS: u32 = 1800;
+
+/// Maximum allowed manual heat-session duration in seconds (90 minutes).
+/// Covers preheat + roast + back-to-back batches without a `START` anchor.
+/// Against a runaway heater the comms-idle (15 s), overtemp (260 °C) and
+/// probe-stuck backstops stay armed — this cap is only the outer time box.
+pub const MAX_MANUAL_HEAT_SESSION_SECS: u32 = 5400;
+/// Time cap (s) for a `PID;ON` session BEFORE the bean charge is detected
+/// (drum preheat under the firmware PID). After the charge the normal
+/// `MAX_ROAST_TIME_SECS` applies, anchored to the charge (F-C2).
+pub const MAX_PID_UNCHARGED_SESSION_SECS: u32 = 3600;
+const _: () = assert!(MAX_PID_UNCHARGED_SESSION_SECS > MAX_ROAST_TIME_SECS);
 
 pub const PREHEAT_HOLD_TOLERANCE_C: f32 = 2.0;
 
@@ -736,6 +949,7 @@ mod tests {
             assert!(MIN_TARGET_TEMP < MAX_TARGET_TEMP);
             assert!(MAX_BT_RATE_OF_RISE > 0.0);
             assert!(MAX_ROAST_TIME_SECS > 0);
+            assert!(MAX_MANUAL_HEAT_SESSION_SECS > MAX_ROAST_TIME_SECS);
         };
         // The feed interval and the HW timeout are the real values (tick
         // cadence vs programmed RWDT hold), so this assertion can actually
@@ -902,9 +1116,11 @@ pub struct SystemStatus {
     /// Millis-since-boot timestamp of the last received Artisan command.
     /// Used by the comms idle timeout safety check. 0 = no command yet.
     pub last_command_received_at_ms: u64,
-    /// Artisan `CHAN` polling-rate request (Hz), recorded by `handle_chan`.
-    /// Informational for now — the telemetry emitter keeps its own 1 Hz cadence.
-    pub chan_poll_rate_hz: u16,
+    /// Raw `CHAN;<code>` argument recorded by `handle_chan`. This is not a
+    /// plain polling rate: the last two digits are the CH3/CH4 mask requested
+    /// by Artisan, and the emitter ignores the rate (it keeps its own 1 Hz
+    /// cadence). Kept verbatim for observability and for `read_extra_channels`.
+    pub chan_request_code: u16,
     /// Artisan `FILT` filter request, recorded by `handle_filt`. The
     /// firmware applies its own internal EMA alpha; the host's request is
     /// preserved for observability.
@@ -949,7 +1165,7 @@ impl Default for SystemStatus {
             pid_output_min: 0.0,
             pid_output_max: 100.0,
             last_command_received_at_ms: 0,
-            chan_poll_rate_hz: 0,
+            chan_request_code: 0,
             requested_filter: 0,
         }
     }

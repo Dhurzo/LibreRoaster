@@ -224,7 +224,7 @@ const INACTIVE_ERR_COALESCE_MS: u32 = 1000;
 fn emit_inactive_channel_err_if_due() {
     let now = embassy_time::Instant::now().as_millis() as u32;
     let last = LAST_INACTIVE_ERR_MS.load(Ordering::Relaxed);
-    if now.saturating_sub(last) < INACTIVE_ERR_COALESCE_MS {
+    if inactive_err_suppressed(now, last) {
         return;
     }
     LAST_INACTIVE_ERR_MS.store(now, Ordering::Relaxed);
@@ -232,6 +232,16 @@ fn emit_inactive_channel_err_if_due() {
     let mut msg = String::<TRACE_EVENT_MAX_LEN>::new();
     let _ = msg.push_str("ERR command_ignored_inactive_channel");
     try_send_output(output_channel, msg);
+}
+
+/// Coalesce decision for the inactive-channel ERR.
+///
+/// BUG-2b-2 (audit 2026-10-04): the `u32` millisecond clock wraps every
+/// ~49.7 days, so the elapsed-time check MUST be modular — with the old
+/// `saturating_sub`, the first wrap pinned the comparison at 0 and the
+/// notification stayed suppressed for another full wrap.
+fn inactive_err_suppressed(now_ms: u32, last_ms: u32) -> bool {
+    now_ms.wrapping_sub(last_ms) < INACTIVE_ERR_COALESCE_MS
 }
 
 /// Handle a parsed command: check multiplexer, push to artisan channel via try_send.
@@ -277,6 +287,16 @@ async fn handle_parsed_command(
     // roaster in an unexpected state.
     if channel_full {
         send_channel_full_error(channel, config).await;
+    }
+
+    // BUG-2c-1/BUG-2c-2 (audits 2026-10-04, 2026-10-16): a
+    // PROFILE/FANPROFILE/RORPROFILE dropped by a full command channel must
+    // take exactly its own staged payload with it — the NEWEST entry of the
+    // matching FIFO (the command was just parsed) — not every staged
+    // profile: an earlier accepted command's payload may still be awaiting
+    // the control loop.
+    if channel_full {
+        crate::input::parser::discard_newest_staged_profile(&cmd);
     }
 
     // A command on the INACTIVE transport is refused with an explicit ERR
@@ -368,10 +388,14 @@ pub(crate) async fn process_event_queue(
             // carries the overflow flag and must still produce the
             // buffer_overflow error for THIS extraction turn rather than the
             // next command.
+            //
+            // BUG-2c-1 (audit 2026-10-16): keep draining after the ERR — a
+            // complete clean line already queued in the same read chunk
+            // behind the overflow terminator must execute now, not wait for
+            // the next received byte (the early `return` left it parked).
             if overflow.triggered {
                 overflow.triggered = false;
                 send_parse_error(ParseError::BufferOverflow, channel, config).await;
-                return;
             }
             continue;
         };
@@ -380,11 +404,12 @@ pub(crate) async fn process_event_queue(
         // the current line is the trailing fragment of a command whose
         // leading bytes were dropped. Emit an explicit buffer_overflow error
         // so the host knows its command was discarded, rather than chasing
-        // the (truncated) remaining bytes through the parser.
+        // the (truncated) remaining bytes through the parser. Skip only the
+        // fragment — keep draining the rest of the queue (BUG-2c-1).
         if overflow.triggered {
             overflow.triggered = false;
             send_parse_error(ParseError::BufferOverflow, channel, config).await;
-            return;
+            continue;
         }
 
         // If the command buffer is at capacity (256 bytes), the command
@@ -764,5 +789,93 @@ mod tests {
                 .is_err(),
             "the post-overflow fragment must never execute"
         );
+    }
+
+    /// BUG-2c-1 (audit 2026-10-16): a complete clean command queued in the
+    /// SAME read chunk behind the overflow terminator must execute in this
+    /// drain turn — the overflow `return` used to leave it parked until the
+    /// host sent another byte (blocking `read_bytes().await`).
+    #[test]
+    fn post_overflow_clean_command_in_same_chunk_executes() {
+        init_container();
+
+        let state = TransportRxState::new();
+        state.init();
+        let config = test_config();
+        let mut overflow = EventQueueOverflow::default();
+
+        // Activate the UART session with a valid command first so the ERR
+        // and the response route through the output channel.
+        push_to_event_queue(&state.event_queue, b"READ\r", &mut overflow);
+        block_on(process_event_queue(
+            &state.event_queue,
+            CommChannel::Uart,
+            &config,
+            &mut overflow,
+        ));
+        while ServiceContainer::get_artisan_channel()
+            .try_receive()
+            .is_ok()
+        {}
+        let output = ServiceContainer::get_output_channel();
+        while output.try_receive().is_ok() {}
+
+        // ONE chunk: a >EVENT_QUEUE_SIZE unterminated flood, then its
+        // terminator, then a complete ReadStatus command — exactly the byte
+        // burst the reader can legally deliver from a single `read_bytes`
+        // sequence.
+        let mut chunk = alloc::vec![b'X'; EVENT_QUEUE_SIZE + 44];
+        chunk.push(b'\r');
+        chunk.extend_from_slice(b"READ\r");
+        push_to_event_queue(&state.event_queue, &chunk, &mut overflow);
+        assert!(overflow.triggered, "overflow must be latched");
+
+        block_on(process_event_queue(
+            &state.event_queue,
+            CommChannel::Uart,
+            &config,
+            &mut overflow,
+        ));
+
+        // The overflow surfaced as an ERR...
+        let mut lines = alloc::vec::Vec::new();
+        while let Ok(line) = output.try_receive() {
+            lines.push(line.as_str().to_string());
+        }
+        assert!(
+            lines.iter().any(|l| l.starts_with("ERR buffer_overflow")),
+            "overflow must surface as ERR buffer_overflow, got {:?}",
+            lines
+        );
+
+        // ...AND the clean command queued behind it in the same chunk
+        // executed in this same drain turn.
+        let mut cmds = alloc::vec::Vec::new();
+        while let Ok(traced) = ServiceContainer::get_artisan_channel().try_receive() {
+            cmds.push(traced.command);
+        }
+        assert_eq!(
+            cmds,
+            alloc::vec![ArtisanCommand::ReadStatus],
+            "the post-overflow clean command from the same chunk must execute"
+        );
+    }
+
+    /// BUG-2b-2: the coalesce window must behave identically before and
+    /// after the `u32` millisecond wrap (~49.7 days of uptime).
+    #[test]
+    fn inactive_err_coalesce_suppresses_within_window() {
+        assert!(inactive_err_suppressed(500, 100));
+        assert!(!inactive_err_suppressed(1500, 100));
+    }
+
+    #[test]
+    fn inactive_err_coalesce_is_wrap_aware() {
+        // 301 ms elapsed across the u32 wrap → still suppressed.
+        assert!(inactive_err_suppressed(100, u32::MAX - 200));
+        // 2101 ms elapsed across the wrap → due again. The old
+        // `saturating_sub` returned 0 here, suppressing the notification
+        // for another ~49.7 days.
+        assert!(!inactive_err_suppressed(100, u32::MAX - 2000));
     }
 }

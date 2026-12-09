@@ -134,6 +134,227 @@ impl RoastCurve {
         curve
     }
 
+    /// Create a medium roast from a real, public bean-probe curve.
+    ///
+    /// Source: Zenodo record 21383046 (Teodoro et al., 2025), distributed by the
+    /// Hugging Face dataset `luispoveda93/coffee-roast-profiles` (CC-BY-4.0),
+    /// real row `real-zenodo-000`. The source publishes bean-probe temperature
+    /// only, so `env_temp` is derived as `bean_temp + 20.0 °C`; the bean trace is
+    /// the published data sampled every 30 s plus the final 696 s point.
+    ///
+    /// Approximate profile:
+    /// - 0–30s:   Charge at 184°C BT, briefly rising
+    /// - 30–60s:  Turning point at 165°C BT
+    /// - 60–420s: Drying/Maillard ramp to 195°C BT
+    /// - 420–696s: Development to 207°C BT (drop)
+    pub fn web_medium_roast() -> Self {
+        let mut curve = Self::new();
+        curve.add_point(CurvePoint {
+            time_secs: 0,
+            bean_temp: 183.8,
+            env_temp: 203.8,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 30,
+            bean_temp: 188.0,
+            env_temp: 208.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 60,
+            bean_temp: 165.4,
+            env_temp: 185.4,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 90,
+            bean_temp: 169.8,
+            env_temp: 189.8,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 120,
+            bean_temp: 173.7,
+            env_temp: 193.7,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 150,
+            bean_temp: 177.1,
+            env_temp: 197.1,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 180,
+            bean_temp: 179.5,
+            env_temp: 199.5,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 210,
+            bean_temp: 181.8,
+            env_temp: 201.8,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 240,
+            bean_temp: 184.4,
+            env_temp: 204.4,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 270,
+            bean_temp: 186.6,
+            env_temp: 206.6,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 300,
+            bean_temp: 188.7,
+            env_temp: 208.7,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 330,
+            bean_temp: 190.2,
+            env_temp: 210.2,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 360,
+            bean_temp: 191.6,
+            env_temp: 211.6,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 390,
+            bean_temp: 193.2,
+            env_temp: 213.2,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 420,
+            bean_temp: 194.6,
+            env_temp: 214.6,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 450,
+            bean_temp: 196.1,
+            env_temp: 216.1,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 480,
+            bean_temp: 197.5,
+            env_temp: 217.5,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 510,
+            bean_temp: 199.2,
+            env_temp: 219.2,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 540,
+            bean_temp: 200.4,
+            env_temp: 220.4,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 570,
+            bean_temp: 201.5,
+            env_temp: 221.5,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 600,
+            bean_temp: 203.0,
+            env_temp: 223.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 630,
+            bean_temp: 204.4,
+            env_temp: 224.4,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 660,
+            bean_temp: 205.6,
+            env_temp: 225.6,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 690,
+            bean_temp: 207.0,
+            env_temp: 227.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 696,
+            bean_temp: 207.4,
+            env_temp: 227.4,
+        });
+        curve
+    }
+
+    /// Create a guard-safe typical roast profile for START/Heating tests.
+    ///
+    /// The bean probe starts at a realistic charge temperature, drops through
+    /// the turning point, and then rises slowly enough that every positive BT
+    /// segment stays below the soft rate-of-rise limit. Unlike
+    /// [`Self::default_medium_roast`], `START` can stay in `Heating` without
+    /// latching `Bean temperature rate-of-rise exceeded`.
+    ///
+    /// Approximate profile:
+    /// - 0–60s:   Charge at 200°C BT / 220°C ET, dropping to a 100°C turning point
+    /// - 60–300s: Drying ramp to 168°C BT / 225°C ET
+    /// - 300–420s: Maillard ramp to 196°C BT / 234°C ET (first crack)
+    /// - 420–600s: Development to 214°C BT / 243°C ET
+    pub fn typical_roast() -> Self {
+        let mut curve = Self::new();
+        curve.add_point(CurvePoint {
+            time_secs: 0,
+            bean_temp: 200.0,
+            env_temp: 220.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 30,
+            bean_temp: 120.0,
+            env_temp: 210.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 60,
+            bean_temp: 100.0,
+            env_temp: 205.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 120,
+            bean_temp: 110.0,
+            env_temp: 210.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 180,
+            bean_temp: 130.0,
+            env_temp: 215.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 240,
+            bean_temp: 150.0,
+            env_temp: 220.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 300,
+            bean_temp: 168.0,
+            env_temp: 225.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 360,
+            bean_temp: 184.0,
+            env_temp: 230.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 420,
+            bean_temp: 196.0,
+            env_temp: 234.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 480,
+            bean_temp: 204.0,
+            env_temp: 238.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 540,
+            bean_temp: 210.0,
+            env_temp: 241.0,
+        });
+        curve.add_point(CurvePoint {
+            time_secs: 600,
+            bean_temp: 214.0,
+            env_temp: 243.0,
+        });
+        curve
+    }
+
     /// Create a light roast profile: shorter, milder curve peaking at 210°C BT.
     ///
     /// Approximate profile:
@@ -443,8 +664,28 @@ impl RoastCurve {
                     return (curr.bean_temp, curr.env_temp);
                 }
                 let frac = (elapsed_secs - prev.time_secs) as f32 / range as f32;
+                if frac >= 1.0 {
+                    // BUG-2b-1 (audit 2026-10-04): exact segment end — return
+                    // the authored waypoint itself. The two-step lerp
+                    // `a + fl(fl(b - a) * 1.0)` double-rounds and can land a
+                    // few ULP OUTSIDE the segment, breaking the envelope
+                    // property the regression proptest asserts.
+                    return (curr.bean_temp, curr.env_temp);
+                }
                 let bean = prev.bean_temp + (curr.bean_temp - prev.bean_temp) * frac;
                 let env = prev.env_temp + (curr.env_temp - prev.env_temp) * frac;
+                // Clamp to the segment so the pair can never leave
+                // [min(prev, curr), max(prev, curr)] for ANY frac — the
+                // regression proptest asserts results stay inside the
+                // authored envelope.
+                let bean = bean.clamp(
+                    prev.bean_temp.min(curr.bean_temp),
+                    prev.bean_temp.max(curr.bean_temp),
+                );
+                let env = env.clamp(
+                    prev.env_temp.min(curr.env_temp),
+                    prev.env_temp.max(curr.env_temp),
+                );
                 return (bean, env);
             }
         }
@@ -473,11 +714,36 @@ pub struct SimulatedSensorSource {
     last_heater_pct: f32,
     last_fan_pct: f32,
     last_update_instant: Option<Instant>,
+    /// Last emitted temperatures. Used by `SIM;STATUS` and by freeze mode.
+    last_temps: (f32, f32),
+    /// Simulated MAX31856 fault-register masks (bit map is the same as the
+    /// real chip). Applied to the next samples.
+    bean_fault_mask: u8,
+    env_fault_mask: u8,
+    /// Optional hard temperature override, e.g. to exercise ET over-temp.
+    override_temps: Option<(f32, f32)>,
+    /// When true, temperatures stop evolving but keep their last value.
+    frozen: bool,
+    paused_since: Option<Instant>,
+}
+
+/// Read-only snapshot of the synthetic source for `SIM;STATUS`.
+#[derive(Debug, Clone, Copy)]
+pub struct SimulationSnapshot {
+    pub bean_temp: f32,
+    pub env_temp: f32,
+    pub heater_pct: f32,
+    pub fan_pct: f32,
+    pub has_plant: bool,
+    pub frozen: bool,
+    pub bean_fault: u8,
+    pub env_fault: u8,
 }
 
 impl SimulatedSensorSource {
     /// Create a new simulated source from a roast curve.
     pub fn new(curve: RoastCurve) -> Self {
+        let initial_temps = curve.temperatures_at(0);
         Self {
             curve,
             start_instant: Instant::now(),
@@ -487,12 +753,42 @@ impl SimulatedSensorSource {
             last_heater_pct: 0.0,
             last_fan_pct: 0.0,
             last_update_instant: None,
+            last_temps: initial_temps,
+            bean_fault_mask: 0,
+            env_fault_mask: 0,
+            override_temps: None,
+            frozen: false,
+            paused_since: None,
         }
     }
 
-    /// Create a simulated source using the built-in medium roast curve.
+    /// Create a simulated source using the build's default curve.
+    ///
+    /// With `simulated-web-medium-roast`, the default is the public
+    /// [`RoastCurve::web_medium_roast`]; with `simulated-typical-roast` it is
+    /// the guard-safe [`RoastCurve::typical_roast`]; otherwise it is
+    /// [`RoastCurve::default_medium_roast`]. The two profile features are
+    /// mutually exclusive (enforced at crate level), so `AppBuilder` and
+    /// direct callers always agree on the selected curve.
     pub fn default_curve() -> Self {
-        Self::new(RoastCurve::default_medium_roast())
+        #[cfg(feature = "simulated-web-medium-roast")]
+        let curve = RoastCurve::web_medium_roast();
+        #[cfg(all(
+            feature = "simulated-typical-roast",
+            not(feature = "simulated-web-medium-roast")
+        ))]
+        let curve = RoastCurve::typical_roast();
+        #[cfg(not(any(
+            feature = "simulated-typical-roast",
+            feature = "simulated-web-medium-roast"
+        )))]
+        let curve = RoastCurve::default_medium_roast();
+        Self::new(curve)
+    }
+
+    /// Create a simulated source using [`RoastCurve::web_medium_roast`].
+    pub fn web_medium_roast() -> Self {
+        Self::new(RoastCurve::web_medium_roast())
     }
 
     /// Set noise amplitude in °C. A value of 0.5 adds ±0.5°C noise.
@@ -506,6 +802,7 @@ impl SimulatedSensorSource {
     /// `set_heater_fan` after each `update_control` tick.
     pub fn with_thermal_plant(mut self, config: ThermalPlantConfig) -> Self {
         let plant = ThermalPlant::new(config);
+        self.last_temps = plant.measured();
         self.plant = Some(plant);
         self.last_update_instant = Some(Instant::now());
         self
@@ -519,6 +816,7 @@ impl SimulatedSensorSource {
         et_true: f32,
     ) -> Self {
         let plant = ThermalPlant::new_with_initial(config, bean_true, et_true);
+        self.last_temps = plant.measured();
         self.plant = Some(plant);
         self.last_update_instant = Some(Instant::now());
         self
@@ -544,6 +842,71 @@ impl SimulatedSensorSource {
         self.plant.is_some()
     }
 
+    /// Inject MAX31856 fault-register bits on the next samples. `0` clears.
+    pub fn set_fault_masks(&mut self, bean_mask: u8, env_mask: u8) {
+        self.bean_fault_mask = bean_mask;
+        self.env_fault_mask = env_mask;
+    }
+
+    /// Current simulated fault-register masks.
+    pub fn fault_masks(&self) -> (u8, u8) {
+        (self.bean_fault_mask, self.env_fault_mask)
+    }
+
+    /// Override both reported temperatures. `None` resumes curve/plant mode.
+    pub fn set_temperature_override(&mut self, temps: Option<(f32, f32)>) {
+        self.override_temps = temps;
+        if let Some(values) = temps {
+            self.last_temps = values;
+        }
+        self.sync_pause_anchor(Instant::now());
+    }
+
+    /// Freeze/unfreeze temperature evolution while keeping the last value.
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
+        self.sync_pause_anchor(Instant::now());
+    }
+
+    fn sync_pause_anchor(&mut self, now: Instant) {
+        let paused = self.frozen || self.override_temps.is_some();
+        if paused {
+            if self.paused_since.is_none() {
+                self.paused_since = Some(now);
+            }
+            return;
+        }
+        if let Some(since) = self.paused_since.take() {
+            let pause = now.saturating_duration_since(since);
+            self.start_instant += pause;
+            self.last_update_instant = Some(now);
+        }
+    }
+
+    /// Whether temperature evolution is frozen.
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
+
+    /// Last emitted temperatures without advancing the model.
+    pub fn last_temperatures(&self) -> (f32, f32) {
+        self.last_temps
+    }
+
+    /// Snapshot for `SIM;STATUS` without advancing the simulation.
+    pub fn snapshot(&self) -> SimulationSnapshot {
+        SimulationSnapshot {
+            bean_temp: self.last_temps.0,
+            env_temp: self.last_temps.1,
+            heater_pct: self.last_heater_pct,
+            fan_pct: self.last_fan_pct,
+            has_plant: self.plant.is_some(),
+            frozen: self.frozen,
+            bean_fault: self.bean_fault_mask,
+            env_fault: self.env_fault_mask,
+        }
+    }
+
     /// Advance plant with explicit dt (s) without noise. Useful for
     /// deterministic tests (`Instant` wall-clock would otherwise quantise to
     /// seconds via `temperatures_at`).
@@ -557,6 +920,7 @@ impl SimulatedSensorSource {
             self.tick_count = self.tick_count.wrapping_add(1);
             self.last_heater_pct = heater_pct.clamp(0.0, 100.0);
             self.last_fan_pct = fan_pct.clamp(0.0, 100.0);
+            self.last_temps = (bean, env);
             // Keep wall-clock anchor coherent for HIL (`not(test)` uses
             // wall-clock dt). In `cfg(test)` dt is fixed (`CONTROL_LOOP_TICK_MS`),
             // so do NOT advance wall-clock — otherwise a subsequent
@@ -582,15 +946,23 @@ impl SimulatedSensorSource {
         }
     }
 
-    /// Reset the simulation to t=0.
+    /// Reset the simulation to t=0 and clear injected faults/overrides.
     pub fn reset(&mut self) {
         self.start_instant = Instant::now();
         self.tick_count = 0;
         self.last_update_instant = Some(Instant::now());
         self.last_heater_pct = 0.0;
         self.last_fan_pct = 0.0;
+        self.bean_fault_mask = 0;
+        self.env_fault_mask = 0;
+        self.override_temps = None;
+        self.frozen = false;
+        self.paused_since = None;
         if let Some(p) = self.plant.as_mut() {
             p.reset();
+            self.last_temps = p.measured();
+        } else {
+            self.last_temps = self.curve.temperatures_at(0);
         }
     }
 
@@ -601,6 +973,14 @@ impl SimulatedSensorSource {
     /// moves BT/ET with realistic lag (drum τ~12s, bean τ~18s, probe τ~4s /
     /// 1.5s, moisture plateau, crack exotherm).
     pub fn current_temperatures(&mut self) -> (f32, f32) {
+        if let Some(values) = self.override_temps {
+            self.last_temps = values;
+            return values;
+        }
+        if self.frozen {
+            return self.last_temps;
+        }
+
         if let Some(plant) = self.plant.as_mut() {
             // Deterministic dt in tests (`cfg(test)` → 0.31s = CONTROL_LOOP_TICK_MS)
             // eliminates wall-clock flakiness for L3/thermal tests that drive
@@ -635,6 +1015,7 @@ impl SimulatedSensorSource {
                 env += self.noise(self.tick_count, 1);
             }
             self.tick_count = self.tick_count.wrapping_add(1);
+            self.last_temps = (bean, env);
             return (bean, env);
         }
 
@@ -648,6 +1029,7 @@ impl SimulatedSensorSource {
         }
 
         self.tick_count = self.tick_count.wrapping_add(1);
+        self.last_temps = (bean, env);
         (bean, env)
     }
 
@@ -676,6 +1058,7 @@ impl SimulatedSensorSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::constants::MAX_BT_RATE_OF_RISE;
     use proptest::prelude::*;
 
     proptest! {
@@ -693,7 +1076,7 @@ mod tests {
             elapsed in 0u32..86_400,
         ) {
             let mut curve = RoastCurve::new();
-            for i in 0..times.len() {
+            for (i, &time_secs) in times.iter().enumerate() {
                 // The temp vectors are independent generators: either may be
                 // empty while `times` is not. Fall back to 0.0 for missing
                 // temps.
@@ -706,7 +1089,7 @@ mod tests {
                     .copied()
                     .unwrap_or(0.0);
                 curve.add_point(CurvePoint {
-                    time_secs: times[i],
+                    time_secs,
                     bean_temp: bean,
                     env_temp: env,
                 });
@@ -871,6 +1254,110 @@ mod tests {
     }
 
     #[test]
+    fn typical_roast_has_charge_dip_and_development() {
+        let curve = RoastCurve::typical_roast();
+        assert!(curve.len() >= 10);
+
+        let (charge_bt, charge_et) = curve.temperatures_at(0);
+        assert!(
+            (190.0..=210.0).contains(&charge_bt),
+            "charge BT should be ~200, got {charge_bt}"
+        );
+        assert!(
+            (210.0..=230.0).contains(&charge_et),
+            "charge ET should be ~220, got {charge_et}"
+        );
+
+        let (turning_bt, _) = curve.temperatures_at(60);
+        assert!(
+            (95.0..=105.0).contains(&turning_bt),
+            "turning point BT should be ~100, got {turning_bt}"
+        );
+
+        let (first_crack_bt, _) = curve.temperatures_at(420);
+        assert!(
+            (190.0..=200.0).contains(&first_crack_bt),
+            "first-crack BT should be ~196, got {first_crack_bt}"
+        );
+
+        let (end_bt, end_et) = curve.temperatures_at(600);
+        assert!(
+            (210.0..=215.0).contains(&end_bt),
+            "development BT should be ~214, got {end_bt}"
+        );
+        assert!(
+            end_et < 250.0,
+            "development ET should stay below 250, got {end_et}"
+        );
+    }
+
+    #[cfg(feature = "simulated-typical-roast")]
+    #[test]
+    fn default_curve_uses_typical_roast_when_feature_is_enabled() {
+        let mut source = SimulatedSensorSource::default_curve();
+        let (bt, et) = source.current_temperatures();
+        assert!(
+            (150.0..=200.0).contains(&bt),
+            "F3 default BT should start near the 200 C charge, got {bt}"
+        );
+        assert!(
+            (200.0..=220.0).contains(&et),
+            "F3 default ET should start near the 220 C charge, got {et}"
+        );
+    }
+
+    #[test]
+    fn typical_roast_positive_bt_slopes_stay_below_soft_ror_limit() {
+        let curve = RoastCurve::typical_roast();
+        let mut previous_bt = curve.temperatures_at(0).0;
+        for time_secs in (30u32..=600).step_by(30) {
+            let current_bt = curve.temperatures_at(time_secs).0;
+            let slope = (current_bt - previous_bt) / 30.0;
+            if slope > 0.0 {
+                assert!(
+                    slope <= MAX_BT_RATE_OF_RISE,
+                    "positive BT slope {slope} °C/s at {time_secs}s exceeds soft RoR limit {MAX_BT_RATE_OF_RISE}"
+                );
+            }
+            previous_bt = current_bt;
+        }
+    }
+
+    #[test]
+    fn web_medium_roast_has_published_endpoints_and_drop() {
+        let curve = RoastCurve::web_medium_roast();
+        assert_eq!(curve.len(), 25);
+
+        let (start_bt, start_et) = curve.temperatures_at(0);
+        assert!((start_bt - 183.8).abs() < 0.01);
+        assert!((start_et - 203.8).abs() < 0.01);
+
+        let (turning_bt, _) = curve.temperatures_at(60);
+        assert!((turning_bt - 165.4).abs() < 0.01);
+
+        let (drop_bt, drop_et) = curve.temperatures_at(696);
+        assert!((drop_bt - 207.4).abs() < 0.01);
+        assert!((drop_et - 227.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn web_medium_roast_positive_bt_slopes_stay_below_soft_ror_limit() {
+        let curve = RoastCurve::web_medium_roast();
+        let mut previous_bt = curve.temperatures_at(0).0;
+        for time_secs in (30u32..=696).step_by(30) {
+            let current_bt = curve.temperatures_at(time_secs).0;
+            let slope = (current_bt - previous_bt) / 30.0;
+            if slope > 0.0 {
+                assert!(
+                    slope <= MAX_BT_RATE_OF_RISE,
+                    "positive BT slope {slope} °C/s at {time_secs}s exceeds soft RoR limit {MAX_BT_RATE_OF_RISE}"
+                );
+            }
+            previous_bt = current_bt;
+        }
+    }
+
+    #[test]
     fn curve_respects_max_points() {
         let mut curve = RoastCurve::new();
         for i in 0..MAX_CURVE_POINTS {
@@ -887,6 +1374,35 @@ mod tests {
             env_temp: 99.0,
         }));
         assert_eq!(curve.len(), MAX_CURVE_POINTS);
+    }
+
+    #[test]
+    fn temperatures_at_exact_segment_end_returns_authored_waypoint() {
+        // BUG-2b-1 reproducer (baseline seed `cc d8a1179a...`): the env lerp
+        // at frac = 1.0 double-rounded ~5 ULP below the authored envelope
+        // minimum (-21.284622192382812 < -21.284613) and tripped the
+        // `temperatures_at_never_panics_and_stays_bounded` assertion.
+        let mut curve = RoastCurve::new();
+        assert!(curve.add_point(CurvePoint {
+            time_secs: 0,
+            bean_temp: 0.0,
+            env_temp: 0.0,
+        }));
+        assert!(curve.add_point(CurvePoint {
+            time_secs: 0,
+            bean_temp: 0.0,
+            env_temp: 236.89806,
+        }));
+        assert!(curve.add_point(CurvePoint {
+            time_secs: 77922,
+            bean_temp: 0.0,
+            env_temp: -21.284613,
+        }));
+
+        let (bt, et) = curve.temperatures_at(77922);
+        assert_eq!(bt, 0.0f32);
+        // The authored waypoint, exactly — not the double-rounded lerp.
+        assert_eq!(et, -21.284613f32);
     }
 
     #[test]
@@ -1080,5 +1596,100 @@ mod tests {
                 "{name}: ET at t=0 should be ≤260, got {et}"
             );
         }
+    }
+
+    #[test]
+    fn simulation_override_and_freeze_hold_values() {
+        let mut source = SimulatedSensorSource::default_curve();
+        source.set_temperature_override(Some((123.0, 234.0)));
+        assert_eq!(source.current_temperatures(), (123.0, 234.0));
+        assert_eq!(source.last_temperatures(), (123.0, 234.0));
+
+        source.set_temperature_override(None);
+        source.set_frozen(true);
+        let frozen = source.current_temperatures();
+        assert_eq!(source.current_temperatures(), frozen);
+
+        source.set_frozen(false);
+        source.reset();
+        assert!(!source.frozen());
+        assert_eq!(source.last_temperatures(), source.curve.temperatures_at(0));
+    }
+    #[test]
+    fn unfreeze_reanchors_curve_and_plant_clocks() {
+        let mut source = SimulatedSensorSource::default_curve()
+            .with_thermal_plant(ThermalPlantConfig::default());
+        let start_before = source.start_instant;
+        source.set_frozen(true);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let resume_before = Instant::now();
+        source.set_frozen(false);
+
+        let shifted_ms = source
+            .start_instant
+            .saturating_duration_since(start_before)
+            .as_millis();
+        assert!(
+            shifted_ms >= 100,
+            "curve clock should resume at the pause point, shifted {shifted_ms}ms"
+        );
+        let last_update = source
+            .last_update_instant
+            .expect("plant clock must be anchored");
+        assert!(
+            last_update >= resume_before,
+            "plant clock must be re-anchored on unfreeze"
+        );
+    }
+
+    #[test]
+    fn clearing_override_reanchors_curve_and_plant_clocks() {
+        let mut source = SimulatedSensorSource::default_curve()
+            .with_thermal_plant(ThermalPlantConfig::default());
+        let start_before = source.start_instant;
+        source.set_temperature_override(Some((123.0, 234.0)));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let resume_before = Instant::now();
+        source.set_temperature_override(None);
+
+        let shifted_ms = source
+            .start_instant
+            .saturating_duration_since(start_before)
+            .as_millis();
+        assert!(
+            shifted_ms >= 100,
+            "curve clock should resume at the pause point, shifted {shifted_ms}ms"
+        );
+        let last_update = source
+            .last_update_instant
+            .expect("plant clock must be anchored");
+        assert!(
+            last_update >= resume_before,
+            "plant clock must be re-anchored when the override clears"
+        );
+    }
+    #[test]
+    fn simulation_fault_masks_reach_snapshot_and_reset_clears_them() {
+        let mut source = SimulatedSensorSource::default_curve();
+        source.set_fault_masks(0x21, 0x80);
+        let snap = source.snapshot();
+        assert_eq!((snap.bean_fault, snap.env_fault), (0x21, 0x80));
+        assert!(!snap.has_plant);
+
+        source.reset();
+        let snap = source.snapshot();
+        assert_eq!((snap.bean_fault, snap.env_fault), (0, 0));
+    }
+
+    #[test]
+    fn simulation_snapshot_tracks_plant_actuators() {
+        let mut source = SimulatedSensorSource::default_curve()
+            .with_thermal_plant(ThermalPlantConfig::default());
+        source.set_heater_fan(80.0, 20.0);
+        let _ = source.current_temperatures();
+        let snap = source.snapshot();
+        assert!(snap.has_plant);
+        assert_eq!(snap.heater_pct, 80.0);
+        assert_eq!(snap.fan_pct, 20.0);
     }
 }
