@@ -239,7 +239,7 @@ Implementation behavior:
 If clamping occurs, the control layer emits an `ERR OT2_CLAMPED fan=<n> heater_unchanged`
 notification so Artisan knows the value was sanitised. `OT2` is intentionally fan-only:
 clamping the fan never changes the heater or PID state. This matches
-`roaster_control.rs::handle_set_fan_speed`.
+`roaster_control/artisan_handlers.rs::handle_set_fan_speed`.
 
 ### `IO3 <0-100>` / `IO3;<0-100>` / `IO3,<0-100>` / `IO3=<0-100>`
 

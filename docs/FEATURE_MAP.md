@@ -17,7 +17,7 @@ numbers; line numbers drift with every refactor. Architecture and behavior belon
 | Binary entry point and boot | `src/main.rs` → `init_hardware()` → `AppBuilder::build()` → `async_main_task` → `start_tasks()` |
 | Application composition | `src/application/app_builder.rs`, `src/application/service_container.rs` |
 | Long-lived tasks | `src/application/tasks.rs`, `src/hardware/usb_cdc/tasks.rs`, `src/hardware/uart/tasks.rs` |
-| Central control orchestration | `src/control/roaster_control.rs` → `RoasterControl::process_artisan_command()` / `update_control()` |
+| Central control orchestration | `src/control/roaster_control/mod.rs` → `RoasterControl::process_artisan_command()` / `update_control()` |
 | Command parsing | `src/input/parser.rs` → `parse_artisan_command()` |
 | Wire formatting | `src/output/artisan.rs` → `ArtisanFormatter` |
 | Safety evidence | [`SAFETY_CASE.md`](SAFETY_CASE.md) |
@@ -29,7 +29,7 @@ numbers; line numbers drift with every refactor. Architecture and behavior belon
 | Feature | Primary files | Key symbols |
 |---|---|---|
 | Control-loop tick | `src/application/tasks.rs` | `control_loop_task()`, `control_loop_tick()` |
-| Roaster orchestrator | `src/control/roaster_control.rs` | `RoasterControl::process_artisan_command()`, `update_control()` |
+| Roaster orchestrator | `src/control/roaster_control/mod.rs` | `RoasterControl::process_artisan_command()`, `update_control()` |
 | Sensor controller | `src/control/controllers/sensor.rs` | `SensorController::update_temperatures()` |
 | Actuator controller | `src/control/controllers/actuator.rs` | `apply_guarded_heater()`, fan output selection |
 | Safety controller | `src/control/controllers/safety.rs` | `SafetyController::evaluate()` |
@@ -46,8 +46,8 @@ numbers; line numbers drift with every refactor. Architecture and behavior belon
 | USB/UART multiplexer | `src/input/multiplexer.rs` | `CommandMultiplexer` |
 | Shared command channel | `src/application/service_container.rs` | `ARTISAN_CMD_CHANNEL` |
 | Artisan command handlers | `src/control/handlers/artisan.rs` | `ArtisanCommandHandler` |
-| Temperature commands | `src/control/roaster_control.rs`, `src/control/handlers/temperature.rs` | `handle_set_target_temp()`, `handle_preheat()` |
-| System commands | `src/control/roaster_control.rs` | `handle_start_roast()`, `handle_emergency_stop()`, `handle_read_status()`, `handle_status_report()` |
+| Temperature commands | `src/control/roaster_control/artisan_handlers.rs`, `src/control/handlers/temperature.rs` | `handle_set_target_temp()`, `handle_preheat()` |
+| System commands | `src/control/roaster_control/artisan_handlers.rs` | `handle_start_roast()`, `handle_emergency_stop()`, `handle_read_status()`, `handle_status_report()` |
 | Safety commands | `src/control/handlers/safety.rs` | `SafetyCommandHandler` |
 | Display units | `src/config/constants.rs` | `TemperatureScale` |
 
@@ -91,7 +91,7 @@ Wire grammar is owned by [`PROTOCOL.md`](PROTOCOL.md).
 | Over-temperature cutoff | `src/control/controllers/sensor.rs`, `safety.rs` | `SensorController::update_temperatures()`, `SafetyController::evaluate()` |
 | Stale-temperature guard | `src/control/controllers/sensor.rs` | `TEMP_VALIDITY_TIMEOUT_MS` check |
 | Heat-source detection | `src/hardware/heat_presence.rs`, `src/hardware/ssr_logic.rs` | `SsrControlBase::detect_heat_source()`, `cross_check_heat_detection()` |
-| Emergency stop | `src/control/roaster_control.rs`, `src/control/handlers/safety.rs` | `handle_emergency_stop()` |
+| Emergency stop | `src/control/roaster_control/artisan_handlers.rs`, `src/control/handlers/safety.rs` | `handle_emergency_stop()` |
 | Regression task | `src/safety/regression.rs` | `regression_task()` |
 | Safe shutdown on init failure | `src/main.rs` | `enter_safe_shutdown()` |
 
@@ -188,7 +188,7 @@ The canonical pin map and electrical constraints are in [`HARDWARE.md`](HARDWARE
 | Target | File | Notes |
 |---|---|---|
 | PWM frequency and duty | `src/hardware/fan.rs` | `FanController::set_speed()`, `emergency_set_speed()` |
-| Fan profile | `src/control/roaster_control.rs` | Fan selector in `update_control()` |
+| Fan profile | `src/control/roaster_control/mod.rs` | Fan selector in `update_control()` |
 | Fan configuration | `src/config/constants.rs` | `FanProfile`, `FanSetpoint` |
 
 ### Add or Change a Safety Rule
@@ -197,7 +197,7 @@ The canonical pin map and electrical constraints are in [`HARDWARE.md`](HARDWARE
 |---|---|---|
 | Thresholds | `src/config/constants.rs` | Over-temperature, RoR, probe-stuck, timeouts |
 | Policy evaluation | `src/control/controllers/safety.rs` | `SafetyController::evaluate()` |
-| Emergency behavior | `src/control/roaster_control.rs`, `src/control/handlers/safety.rs` | `handle_emergency_stop()` |
+| Emergency behavior | `src/control/roaster_control/artisan_handlers.rs`, `src/control/handlers/safety.rs` | `handle_emergency_stop()` |
 | Watchdog feed | `src/safety/watchdog.rs` | `WatchdogFeeder::feed_async()` |
 | Evidence mapping | [`SAFETY_CASE.md`](SAFETY_CASE.md) | Update hazard, guard, and test columns |
 
@@ -219,7 +219,7 @@ The canonical pin map and electrical constraints are in [`HARDWARE.md`](HARDWARE
 | STATUS response | `src/output/artisan.rs` | `format_status_response()`; field semantics in [`INSTRUMENTATION.md`](INSTRUMENTATION.md) |
 | Continuous telemetry | `src/output/artisan.rs` | `format_artisan_line()` |
 | Display units | `src/config/constants.rs` | `TemperatureSettings`, `TemperatureScale` |
-| Add a telemetry field | `src/control/roaster_control.rs`, `src/output/artisan.rs` | Extend `SystemStatus` and the formatter |
+| Add a telemetry field | `src/control/roaster_control/mod.rs`, `src/output/artisan.rs` | Extend `SystemStatus` and the formatter |
 
 ### Add a New Embassy Task
 
