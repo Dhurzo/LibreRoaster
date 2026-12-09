@@ -231,8 +231,8 @@ fn assert_valid_read_response(response: &str, label: &str) {
     let parts: Vec<&str> = response.split(',').collect();
     let n = parts.len();
     assert!(
-        n == 5 || n == 8,
-        "{}: READ response must have 5 or 8 fields, got {}: {}",
+        n == 6 || n == 8,
+        "{}: READ response must have 6 or 8 fields, got {}: {}",
         label,
         n,
         response
@@ -245,27 +245,23 @@ fn assert_valid_read_response(response: &str, label: &str) {
             .unwrap_or_else(|_| panic!("{}: field {} '{}' not a float", label, i, part));
     }
 
-    // CHAN3 and CHAN4 must be 0.0
-    assert_eq!(parts[3], "0.0", "{}: CHAN3 must be 0.0", label);
-    assert_eq!(parts[4], "0.0", "{}: CHAN4 must be 0.0", label);
-
-    if n == 8 {
-        // Heater and fan must be in 0-100 range (percentages)
-        let heater: f32 = parts[5].parse().unwrap();
-        let fan: f32 = parts[6].parse().unwrap();
-        assert!(
-            (0.0..=100.0).contains(&heater),
-            "{}: Heater {} out of range [0,100]",
-            label,
-            heater
-        );
-        assert!(
-            (0.0..=100.0).contains(&fan),
-            "{}: Fan {} out of range [0,100]",
-            label,
-            fan
-        );
-    }
+    // T3 (audit 2026-12-09): the tail is always HEATER,FAN,SV — at
+    // res[3..5] without channels 3/4, at res[5..7] with them.
+    let (heater_i, fan_i) = if n == 6 { (3, 4) } else { (5, 6) };
+    let heater: f32 = parts[heater_i].parse().unwrap();
+    let fan: f32 = parts[fan_i].parse().unwrap();
+    assert!(
+        (0.0..=100.0).contains(&heater),
+        "{}: Heater {} out of range [0,100]",
+        label,
+        heater
+    );
+    assert!(
+        (0.0..=100.0).contains(&fan),
+        "{}: Fan {} out of range [0,100]",
+        label,
+        fan
+    );
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -535,9 +531,12 @@ fn test_stop_during_roast_reflected_in_read() {
     assert_valid_read_response(&response, "after-stop");
 
     let parts: Vec<&str> = response.split(',').collect();
-    if parts.len() == 8 {
-        assert_eq!(parts[5], "0.0", "Heater in READ must be 0 after STOP");
-    }
+    // T3: heater moved to res[3] (6-field) or stays at res[5] (8-field).
+    let heater_i = if parts.len() == 8 { 5 } else { 3 };
+    assert_eq!(
+        parts[heater_i], "0.0",
+        "Heater in READ must be 0 after STOP"
+    );
 
     println!("   ✅ STOP reflected: READ={}", response);
 }

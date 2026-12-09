@@ -187,8 +187,8 @@ fn drain_output_into(collected: &mut Vec<StdString>) {
 }
 
 /// Every non-TRACE wire line must be well-formed: an ERR line, a '#'
-/// handshake/telemetry line, the 5/8-field TC4 READ, or the 20-field STATUS.
-/// Anything else — a truncated heapless buffer, or the deprecated 4-field
+/// handshake/telemetry line, the 6/8-field TC4 READ, or the 20-field STATUS.
+/// Anything else — a truncated heapless buffer, or the deprecated 4/5-field
 /// legacy READ — is a protocol regression.
 fn assert_line_wellformed(line: &str) {
     if line.starts_with("ERR ") || line.starts_with('#') {
@@ -196,21 +196,30 @@ fn assert_line_wellformed(line: &str) {
     }
     let fields: Vec<&str> = line.split(',').collect();
     match fields.len() {
-        5 => {
+        6 => {
             for field in &fields {
                 assert!(
                     field.parse::<f32>().is_ok(),
                     "READ field must be numeric, got '{field}' in '{line}'"
                 );
             }
-            assert_eq!(fields[3], "0.0", "CHAN3 placeholder in '{line}'");
-            assert_eq!(fields[4], "0.0", "CHAN4 placeholder in '{line}'");
+            // T3: fields 3..5 are HEATER,FAN,SV (percentages), not placeholders.
+            let heater: f32 = fields[3].parse().unwrap();
+            let fan: f32 = fields[4].parse().unwrap();
+            assert!(
+                (0.0..=100.0).contains(&heater),
+                "heater {heater} out of range in '{line}'"
+            );
+            assert!(
+                (0.0..=100.0).contains(&fan),
+                "fan {fan} out of range in '{line}'"
+            );
         }
         8 => {
             for field in &fields {
                 assert!(
                     field.parse::<f32>().is_ok(),
-                    "PID READ field must be numeric, got '{field}' in '{line}'"
+                    "READ-with-channels field must be numeric, got '{field}' in '{line}'"
                 );
             }
         }

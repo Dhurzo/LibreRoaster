@@ -101,10 +101,12 @@ def is_log_line(line: str) -> bool:
 def _is_streaming_csv(line: str) -> bool:
     """Check if a line is continuous streaming CSV telemetry, not a protocol response.
     
-    Streaming format: time,ET,BT,ROR,gas (5 fields)
-    READ response without PID: AMB,ET,BT,0.0,0.0 (also 5 fields)
+    Streaming format: time,ET,BT,ROR,gas (5 fields). Since T3 (audit
+    2026-12-09) a READ response is 6 or 8 fields, so a 5-field line can
+    only be streaming telemetry.
     
-    Distinguish by: streaming field 0 is time (< 3600 usually), READ field 0 is ambient temp (~15-40).
+    Distinguish by: streaming field 0 is time (< 3600 usually). Field 0 in
+    a 5-field line that is not a plausible time value is kept as-is.
     """
     parts = line.split(",")
     if len(parts) == 5:
@@ -112,13 +114,13 @@ def _is_streaming_csv(line: str) -> bool:
             f0 = float(parts[0])
             f3 = float(parts[3])
             f4 = float(parts[4])
-            # Streaming has ROR != 0 or heater != 0
+            # Streaming has ROR != 0 or gas != 0
             if f3 != 0.0 or f4 != 0.0:
                 return True
-            # Even with ROR=0 and heater=0, first field in streaming is a time value
-            # (monotonically increasing seconds, typically < 3600).
-            # Ambient temp in READ is 15-40°C. If field 0 is outside 10-50 range,
-            # it's probably a time value → streaming.
+            # Even with ROR=0 and gas=0, first field in streaming is a time
+            # value (monotonically increasing seconds, typically < 3600).
+            # If field 0 is outside 10-50 range, it's probably a time value
+            # → streaming.
             if f0 < 10.0 or f0 > 50.0:
                 return True
         except (ValueError, IndexError):
@@ -161,7 +163,7 @@ def send_command(ser: serial.Serial, cmd: str, report: TestReport,
                     # For READ commands, verify it looks like a READ response
                     if expecting == "read":
                         parts = line_str.split(",")
-                        if len(parts) not in (5, 8):
+                        if len(parts) not in (6, 8):
                             continue  # skip non-READ-format lines
                     # For STATUS commands, verify it looks like a STATUS response
                     if expecting == "status":
@@ -193,10 +195,15 @@ def send_and_expect(ser: serial.Serial, cmd: str, expected_prefix: str,
 
 
 def parse_read_response(response: str) -> dict | None:
-    """Parse a READ response into a dict with typed fields."""
-    # READ response: AMB,ET,BT,0.0,0.0[,HEATER,FAN,SV]
+    """Parse a READ response into a dict with typed fields.
+
+    T3 (audit 2026-12-09) layouts:
+      6 fields: AMB,ET,BT,heater,fan,SV
+      8 fields: AMB,ET,BT,CH3,CH4,heater,fan,SV (channels 3/4 active)
+    The firmware PID is considered on when SV != 0.
+    """
     parts = response.split(",")
-    if len(parts) < 5:
+    if len(parts) not in (6, 8):
         return None
     try:
         result = {
@@ -204,10 +211,10 @@ def parse_read_response(response: str) -> dict | None:
             "et": float(parts[1]),
             "bt": float(parts[2]),
         }
-        if len(parts) >= 8:
-            result["heater"] = float(parts[5])
-            result["fan"] = float(parts[6])
-            result["sv"] = float(parts[7])
+        tail = 5 if len(parts) == 8 else 3
+        result["heater"] = float(parts[tail])
+        result["fan"] = float(parts[tail + 1])
+        result["sv"] = float(parts[tail + 2])
         return result
     except (ValueError, IndexError):
         return None

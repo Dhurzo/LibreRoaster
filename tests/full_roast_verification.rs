@@ -254,12 +254,12 @@ fn s1_preheat_reaches_target_and_holds() {
     assert_eq!(ctrl.get_state(), RoasterState::Preheating);
     assert!(!s.fault_condition, "no fault during preheat");
 
-    // READ stays well-formed at the end of preheat (5-field or the 8-field
-    // PID variant, per the TC4 contract).
+    // READ stays well-formed at the end of preheat (6-field TC4 layout, or
+    // 8 fields when channels 3/4 are configured, per the TC4 contract).
     let response = ArtisanFormatter::format_read_response_full(&s);
     assert!(
-        matches!(response.split(',').count(), 5 | 8),
-        "READ must be 5 or 8 fields, got {}",
+        matches!(response.split(',').count(), 6 | 8),
+        "READ must be 6 or 8 fields, got {}",
         response.split(',').count()
     );
 }
@@ -736,9 +736,9 @@ fn light_roast_software_pid_full_flow() {
         !s.pid_enabled,
         "software-PID mode never enables the firmware PID"
     );
-    // READ stays the 5-field TC4 format through the whole session.
+    // READ stays the 6-field TC4 format through the whole session (T3).
     let response = ArtisanFormatter::format_read_response_full(&s);
-    assert_eq!(response.split(',').count(), 5, "READ must stay 5-field");
+    assert_eq!(response.split(',').count(), 6, "READ must stay 6-field");
     // The wire carried no error lines during the whole session.
     assert!(
         !drain_output_lines().iter().any(|l| l.starts_with("ERR ")),
@@ -809,13 +809,19 @@ fn light_roast_firmware_pid_full_flow() {
         tick_at(&mut ctrl, bt, bt + 10.0, t).expect("development");
     }
 
-    // READ carries the 8-field PID variant while PID is on.
+    // T3: READ is the 6-field layout even with the PID on — "PID on" is
+    // carried by SV != 0.0 at res[5], not by the field count.
     let s = ctrl.get_status();
     let response = ArtisanFormatter::format_read_response_full(&s);
+    let parts: Vec<&str> = response.split(',').collect();
     assert_eq!(
-        response.split(',').count(),
-        8,
-        "READ with PID on must be 8-field, got: {response}"
+        parts.len(),
+        6,
+        "READ with PID on must be 6-field, got: {response}"
+    );
+    assert_ne!(
+        parts[5], "0.0",
+        "READ with the PID on must carry a non-zero SV, got: {response}"
     );
     assert!(
         !ctrl.safety().is_emergency_active(),
@@ -1223,8 +1229,8 @@ fn s5_two_consecutive_full_roasts() {
     // READ after the second roast is still well-formed.
     let response = ArtisanFormatter::format_read_response_full(&ctrl.get_status());
     assert!(
-        matches!(response.split(',').count(), 5 | 8),
-        "READ must be 5 or 8 fields, got {}",
+        matches!(response.split(',').count(), 6 | 8),
+        "READ must be 6 or 8 fields, got {}",
         response.split(',').count()
     );
 }

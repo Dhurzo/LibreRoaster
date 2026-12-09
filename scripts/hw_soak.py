@@ -58,10 +58,10 @@ _STREAM_RE = re.compile(r"^#(\d+\.\d+),(-?\d+\.\d+),(-?\d+\.\d+),(-?\d+\.\d+),(\
 
 
 def is_csv_response(line):
-    """READ (5/8 all-numeric fields) or STATUS (20 fields, index 6 is the
-    string watchdog-reason token) response to our keepalives."""
+    """READ (6/8 all-numeric fields, T3 layout) or STATUS (20 fields, index 6
+    is the string watchdog-reason token) response to our keepalives."""
     parts = line.split(",")
-    if len(parts) in (5, 8):
+    if len(parts) in (6, 8):
         try:
             [float(x) for x in parts]
             return True

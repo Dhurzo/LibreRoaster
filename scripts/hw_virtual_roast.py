@@ -108,14 +108,20 @@ def first_match(lines, predicate):
 
 
 def is_read(line, pid_on=None):
+    # T3 (audit 2026-12-09): READ is 6 fields (AMB,ET,BT,heater,fan,SV) or
+    # 8 fields with channels 3/4 (SV moves to index 7). "PID on" is deduced
+    # from SV != 0, not from the field count.
     p = line.split(",")
     try:
         vals = [float(x) for x in p]
     except ValueError:
         return False
-    if len(vals) == 5 and pid_on is not True:
-        return True
-    if len(vals) == 8 and pid_on is not False:
+    if len(vals) in (6, 8):
+        sv = vals[5] if len(vals) == 6 else vals[7]
+        if pid_on is True:
+            return sv != 0.0
+        if pid_on is False:
+            return sv == 0.0
         return True
     return False
 
@@ -123,8 +129,9 @@ def is_read(line, pid_on=None):
 def parse_read(line):
     p = [float(x) for x in line.split(",")]
     d = {"amb": p[0], "et": p[1], "bt": p[2]}
-    if len(p) >= 8:
-        d["heater"], d["fan"], d["sv"] = p[5], p[6], p[7]
+    if len(p) >= 6:
+        i = 5 if len(p) >= 8 else 3
+        d["heater"], d["fan"], d["sv"] = p[i], p[i + 1], p[i + 2]
     return d
 
 

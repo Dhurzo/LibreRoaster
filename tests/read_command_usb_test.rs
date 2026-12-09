@@ -105,24 +105,9 @@ fn send_usb_and_parse(
     })
 }
 
-/// Assert a TC4 READ response has the correct 5-field format.
-fn assert_tc4_5_value(response: &str, amb: &str, et: &str, bt: &str) {
-    let parts: Vec<&str> = response.split(',').collect();
-    assert_eq!(
-        parts.len(),
-        5,
-        "TC4 READ without PID must have exactly 5 fields (AMB,ET,BT,CHAN3,CHAN4): got {}",
-        response
-    );
-    assert_eq!(parts[0], amb, "AMB mismatch");
-    assert_eq!(parts[1], et, "ET mismatch");
-    assert_eq!(parts[2], bt, "BT mismatch");
-    assert_eq!(parts[3], "0.0", "CHAN3 must be 0.0");
-    assert_eq!(parts[4], "0.0", "CHAN4 must be 0.0");
-}
-
-/// Assert a TC4 READ response has the correct 8-field format (PID enabled).
-fn assert_tc4_8_value(
+/// Assert a TC4 READ response has the correct 6-field format (T3):
+/// AMB,ET,BT,HEATER,FAN,SV.
+fn assert_tc4_6_value(
     response: &str,
     amb: &str,
     et: &str,
@@ -134,18 +119,16 @@ fn assert_tc4_8_value(
     let parts: Vec<&str> = response.split(',').collect();
     assert_eq!(
         parts.len(),
-        8,
-        "TC4 READ with PID must have exactly 8 fields: got {}",
+        6,
+        "TC4 READ without channels 3/4 must have exactly 6 fields (AMB,ET,BT,HEATER,FAN,SV): got {}",
         response
     );
     assert_eq!(parts[0], amb, "AMB mismatch");
     assert_eq!(parts[1], et, "ET mismatch");
     assert_eq!(parts[2], bt, "BT mismatch");
-    assert_eq!(parts[3], "0.0", "CHAN3 must be 0.0");
-    assert_eq!(parts[4], "0.0", "CHAN4 must be 0.0");
-    assert_eq!(parts[5], heater, "Heater % mismatch");
-    assert_eq!(parts[6], fan, "Fan % mismatch");
-    assert_eq!(parts[7], sv, "SV setpoint mismatch");
+    assert_eq!(parts[3], heater, "Heater % mismatch");
+    assert_eq!(parts[4], fan, "Fan % mismatch");
+    assert_eq!(parts[5], sv, "SV mismatch");
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -166,22 +149,23 @@ fn test_read_via_usb_parses_correctly() {
     println!("   ✅ READ via USB correctly parsed as ReadStatus");
 }
 
-/// TEST-READ-USB-02: TC4 READ response has exactly 5 values when PID is off.
+/// TEST-READ-USB-02: TC4 READ response has exactly 6 values when PID is off.
 #[test]
 fn test_tc4_read_response_format() {
-    println!("TEST-READ-USB-02: TC4 response format (PID off → 5 values)");
+    println!("TEST-READ-USB-02: TC4 response format (PID off → 6 values)");
 
     let status = test_status();
     let response = ArtisanFormatter::format_read_response_full(&status);
-    assert_tc4_5_value(&response, "25.0", "125.5", "155.7");
+    assert_tc4_6_value(&response, "25.0", "125.5", "155.7", "75.0", "50.0", "0.0");
 
-    println!("   ✅ TC4 5-value format correct: {}", response);
+    println!("   ✅ TC4 6-value format correct: {}", response);
 }
 
-/// TEST-READ-USB-03: TC4 READ response has 8 values when PID is on.
+/// TEST-READ-USB-03: T3 — PID on does NOT change the field count; SV
+/// (non-zero) is what tells Artisan the PID is active. 6 values, no extras.
 #[test]
 fn test_tc4_read_response_pid_format() {
-    println!("TEST-READ-USB-03: TC4 response with PID (→ 8 values)");
+    println!("TEST-READ-USB-03: TC4 response with PID (→ 6 values, SV set)");
 
     let mut status = test_status();
     status.pid_enabled = true;
@@ -190,9 +174,9 @@ fn test_tc4_read_response_pid_format() {
     status.fan_output = 50.0;
 
     let response = ArtisanFormatter::format_read_response_full(&status);
-    assert_tc4_8_value(&response, "25.0", "125.5", "155.7", "75.0", "50.0", "200.0");
+    assert_tc4_6_value(&response, "25.0", "125.5", "155.7", "75.0", "50.0", "200.0");
 
-    println!("   ✅ TC4 8-value format correct: {}", response);
+    println!("   ✅ TC4 6-value format with SV correct: {}", response);
 }
 
 /// TEST-READ-USB-04: READ response respects Fahrenheit conversion.
@@ -209,14 +193,16 @@ fn test_tc4_read_respects_fahrenheit() {
     let response = ArtisanFormatter::format_read_response_full(&status);
     let parts: Vec<&str> = response.split(',').collect();
 
-    assert_eq!(parts.len(), 5);
-    // firmware has no ambient probe and `ambient_temp` is an always-0.0
-    // placeholder; converting 0 °C to 32 °F emitted a phantom reading.
-    assert_eq!(parts[0], "25.0", "AMB raw (no °F conversion)");
+    assert_eq!(parts.len(), 6);
+    // T9: AMB is a temperature like ET/BT — in °F mode it converts too
+    // (25 °C → 77 °F), reversing the old H13 "always °C" choice for READ.
+    assert_eq!(parts[0], "77.0", "AMB converted to °F (T9)");
     assert_eq!(parts[1], "257.9", "ET in °F");
     assert_eq!(parts[2], "312.3", "BT in °F");
-    assert_eq!(parts[3], "0.0");
-    assert_eq!(parts[4], "0.0");
+    // T3: the tail is HEATER,FAN,SV; the PID is off so SV = 0.0.
+    assert_eq!(parts[3], "75.0", "heater %%");
+    assert_eq!(parts[4], "50.0", "fan %%");
+    assert_eq!(parts[5], "0.0", "SV is 0.0 while the PID is off");
 
     println!(
         "   ✅ Fahrenheit values correct: AMB={}, ET={}, BT={}",
@@ -241,16 +227,16 @@ fn test_tc4_pid_values_not_converted_in_fahrenheit() {
     let response = ArtisanFormatter::format_read_response_full(&status);
     let parts: Vec<&str> = response.split(',').collect();
 
-    assert_eq!(parts.len(), 8);
-    // Heater/fan are percentages
-    assert_eq!(parts[5], "75.0", "Heater %% must not be converted in °F");
-    assert_eq!(parts[6], "50.0", "Fan %% must not be converted in °F");
-    // SV IS a temperature so it IS converted
-    assert_eq!(parts[7], "392.0", "SV must be converted to °F");
+    assert_eq!(parts.len(), 6);
+    // Heater/fan are percentages (T3: they moved to res[3]/res[4])
+    assert_eq!(parts[3], "75.0", "Heater %% must not be converted in °F");
+    assert_eq!(parts[4], "50.0", "Fan %% must not be converted in °F");
+    // SV IS a temperature so it IS converted (res[5] without extras)
+    assert_eq!(parts[5], "392.0", "SV must be converted to °F");
 
     println!(
         "   ✅ PID fields correct: heater={}, fan={}, SV={}",
-        parts[5], parts[6], parts[7]
+        parts[3], parts[4], parts[5]
     );
 }
 
@@ -264,8 +250,8 @@ fn test_tc4_read_invalid_values_normalized() {
     status.env_temp = f32::NAN;
 
     let response = ArtisanFormatter::format_read_response_full(&status);
-    // AMB=25.0 (valid), ET=0.0 (NaN→0), BT=0.0 (-inf→0)
-    assert_tc4_5_value(&response, "25.0", "0.0", "0.0");
+    // AMB=25.0 (valid), ET=0.0 (NaN→0), BT=0.0 (-inf→0); tail is heater/fan/SV.
+    assert_tc4_6_value(&response, "25.0", "0.0", "0.0", "75.0", "50.0", "0.0");
 
     println!("   ✅ Invalid values normalized: {}", response);
 }
@@ -467,7 +453,7 @@ fn test_read_response_after_stop() {
     status.ssr_output = 0.0; // Heater = 0 after STOP
 
     let response = ArtisanFormatter::format_read_response_full(&status);
-    assert_tc4_5_value(&response, "25.0", "125.5", "155.7");
+    assert_tc4_6_value(&response, "25.0", "125.5", "155.7", "0.0", "50.0", "0.0");
 
     println!("   ✅ READ returns valid data after STOP");
 }
