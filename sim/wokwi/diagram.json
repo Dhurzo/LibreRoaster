@@ -81,7 +81,8 @@
       "top": 350,
       "left": 0,
       "attrs": {
-        "bounce": "0"
+        "bounce": "0",
+        "value": "1"
       }
     },
     {

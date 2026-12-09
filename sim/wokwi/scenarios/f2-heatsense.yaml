@@ -7,6 +7,8 @@ steps:
   - delay: 6000ms
 
   # CHAN;0, UNITS;C, READ. The GPIO1 switch stays RIGHT (no current).
+  # diagram.json pins the slide switch to its RIGHT position by default
+  # (attrs.value "1"), so this premise holds in headless wokwi-cli runs too.
   - write-serial: [67, 72, 65, 78, 59, 48, 13, 10]
   - delay: 200ms
   - write-serial: [85, 78, 73, 84, 83, 59, 67, 13, 10]
