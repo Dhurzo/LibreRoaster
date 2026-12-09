@@ -124,6 +124,8 @@ at 300 s)**
 - [ ] Send `TUNE;UNLOCK` to accept Artisan's own gains again (a `PID;CHAN` switch also
       unlocks); `TUNE;STATUS` reprints the result at any time.
 
+On-device `#TUNE` results, and the physical calibration behind the plant constants, are recorded in [`HIL-TUNE-LOG.md`](HIL-TUNE-LOG.md).
+
 ---
 
 ## Related Documents
@@ -132,3 +134,4 @@ at 300 s)**
 - [`ARTISAN_MODES.md`](ARTISAN_MODES.md) — manual and profile roast workflows.
 - [`PROTOCOL.md`](PROTOCOL.md) — command grammar, spontaneous lines, and error tokens.
 - [`SAFETY_CASE.md`](SAFETY_CASE.md) — hazards and guard evidence.
+- [`HIL-TUNE-LOG.md`](HIL-TUNE-LOG.md) — record physical HIL calibration sessions and on-device TUNE results.

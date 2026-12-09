@@ -15,6 +15,7 @@ Start with the path that matches your goal:
 | Look up the serial protocol | [`PROTOCOL.md`](PROTOCOL.md) |
 | Interpret STATUS and diagnostics | [`INSTRUMENTATION.md`](INSTRUMENTATION.md) |
 | Build or wire the hardware | [`HARDWARE.md`](HARDWARE.md), [`pinout.md`](pinout.md) |
+| Record physical HIL calibration / TUNE results | [`HIL-TUNE-LOG.md`](HIL-TUNE-LOG.md) |
 | Choose USB or UART | [`CONNECTION_TYPES.md`](CONNECTION_TYPES.md) |
 | Build, flash, test, or run quality gates | [`DEVELOPMENT.md`](DEVELOPMENT.md) |
 | Prepare a board for first power-on | [`preflight-check.md`](preflight-check.md) |
@@ -78,6 +79,7 @@ point to the canonical owner for normative detail.
 | CHARGE/DROP, RoR-follow, TUNE workflows | `ARTISAN_ADVANCED.md` | PROTOCOL |
 | Firmware pin map and electrical limits | `HARDWARE.md` | README, pinout, CONNECTION_TYPES |
 | Physical wiring and board safety | `pinout.md` | HARDWARE |
+| HIL calibration sessions and tuned values | `HIL-TUNE-LOG.md` | HARDWARE, ARTISAN_ADVANCED |
 | USB/UART choice and GPIO9 boot behavior | `CONNECTION_TYPES.md` | README, HARDWARE |
 | Build, flash, test, quality gates | `DEVELOPMENT.md` | README, CONTEXT, preflight |
 | First-power-on hardware checklist | `preflight-check.md` | DEVELOPMENT, HARDWARE |
