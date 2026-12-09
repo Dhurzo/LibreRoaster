@@ -27,7 +27,7 @@
 //!    still armed after any rejected command.
 //!
 //! This matrix is the executable spec behind the command × latched-state
-//! table in docs/PROTOCOL.md (§12) — the doc cites this test.
+//! table in docs/PROTOCOL.md (§11) — the doc cites this test.
 //!
 //! Run: cargo test --test latch_whitelist_matrix --features test \
 //!      --target x86_64-unknown-linux-gnu

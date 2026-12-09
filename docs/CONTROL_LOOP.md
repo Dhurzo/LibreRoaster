@@ -259,8 +259,9 @@ ServiceContainer::with_roaster_async(|roaster| {
 `RoasterControl::process_artisan_command()` applies the safety-latch whitelist: monitoring,
 handshake and stop commands are accepted while latched, with `PID;OFF` as the explicit recovery;
 `START`, `PREHEAT`, `PID;ON` and every other re-energizing command are rejected with
-`ERR fault_condition_active`. The authoritative command list and error tokens are
-in [`PROTOCOL.md`](PROTOCOL.md).
+`ERR fault_condition_active`. The authoritative command × latch matrix, the arming traps and the
+error tokens are in [`PROTOCOL.md`](PROTOCOL.md) §11; `tests/latch_whitelist_matrix.rs` is the
+executable spec behind it.
 
 ### 5.3 Internal Command Flow (`process_command`)
 

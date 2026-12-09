@@ -27,5 +27,5 @@ Each row: hazard → guard in firmware → automated evidence (test) → bench e
 - [`CONTROL_LOOP.md`](CONTROL_LOOP.md) — control flow and latch transitions.
 - [`CONTROL_CORE.md`](CONTROL_CORE.md) — normative mode and detector rules.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — safety architecture and runtime ownership.
-- [`PROTOCOL.md`](PROTOCOL.md) — wire-level fault and recovery commands.
+- [`PROTOCOL.md`](PROTOCOL.md) — wire-level fault and recovery commands; §11 is the safety latch state machine (arming traps, command × latch matrix, recovery).
 - [`HARDWARE.md`](HARDWARE.md) — electrical constraints behind the guards.

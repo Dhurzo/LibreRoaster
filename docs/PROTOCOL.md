@@ -1,6 +1,6 @@
 # LibreRoaster Protocol Reference
 
-**Last updated:** 2026-10-24
+**Last updated:** 2026-12-09
 
 This is the implementation-facing serial protocol reference for LibreRoaster. It describes what the
 firmware accepts and emits, how the session behaves, and where compatibility with the official
@@ -269,7 +269,8 @@ markers `CHARGE`/`DROP`, `TUNE;STATUS`, `RORPROFILE;OFF`, and the read-only `SIM
 `ERR handler_failed invalid_state:fault_condition_active`). `CHAN`/`UNITS`/`FILT` are
 admitted deliberately: they have no actuator side effects, and rejecting
 them would break Artisan reconnects (its ArduinoTC4 handshake fails on any
-non-`#` line and re-initialises forever). Recovery:
+non-`#` line and re-initialises forever). The authoritative command × latch
+matrix, with the arming traps and the full recovery sequence, is §11. Recovery:
 
 `PID;OFF` — unconditional un-latch, returns to `Idle`; the cooldown latch still holds the fan
 at 100 % until BT falls below 60 °C. `START` and `PREHEAT` are rejected while the latch is
@@ -467,7 +468,132 @@ The wire can also carry these transport/scheduling-level `ERR` lines:
 > still aborts within ~1 s. Both thresholds are provisional pending HIL
 > calibration.
 
-## 11. Protocol edge cases that matter
+## 11. Safety latch state machine
+
+While heating, the firmware continuously evaluates traps that require an
+immediate stop of the roast. When a trap fires — or when the operator sends a
+wire `STOP` — the firmware **arms the safety latch**: the heater is cut, the
+fan is forced to 100 %, the state becomes `Error`, and every command that
+could re-energize is rejected until the operator explicitly recovers with
+`PID;OFF`.
+
+This section is the single reference for the latch lifecycle. Per-command
+rationale lives in the sections that own those commands (§5 `STREAM`, §6
+`STOP`, §7 PID gating, §8–§9 diagnostic extensions); the hazard evidence is in
+[`SAFETY_CASE.md`](SAFETY_CASE.md) (hazard 11) and the tick-level transitions
+in [`CONTROL_LOOP.md`](CONTROL_LOOP.md) §6. The command × latch matrix below
+is the executable spec behind `tests/latch_whitelist_matrix.rs`: that test
+drives the real gate for every `ArtisanCommand` variant, and its
+classification table is an exhaustive match — the compiler rejects the test
+file when a new variant is added without a classification, so the whitelist
+cannot grow silently.
+
+### Arming the latch
+
+Two producers, one latch:
+
+| Producer | Wire signal | Behavior |
+|---|---|---|
+| Operator wire `STOP` | none | Emergency stop: arms the latch, cuts the heater (retried) and forces the fan to 100 %. Operator-initiated, so no `ERR safety_fault` line is emitted. Idempotent while already latched. |
+| Internal traps | `ERR safety_fault <reason>` | Each trap routes through `emergency_shutdown()`: the line is emitted once per latch event, the latch arms, actuator outputs are zeroed, and RoR-follow stops. |
+
+The internal traps, grouped (thresholds in `constants.rs`):
+
+| Group | Trigger |
+|---|---|
+| Over-temperature | BT ≥ 260 °C (`OVERTEMP_THRESHOLD`) or ET ≥ 300 °C (`ET_OVERTEMP_THRESHOLD`) |
+| Invalid temperature | a reading outside the finite sensor range |
+| Stale / faulted sensor | no valid reading for 1 s (`TEMP_VALIDITY_TIMEOUT_MS`); NaN/Inf PV; consecutive sensor errors; comms-read error threshold |
+| Comms idle | no command for 15 s while the heater is energized (`COMMS_IDLE_TIMEOUT_MS`) |
+| Rate-of-rise | soft band 0.75–1.0 °C/s latches after 12 consecutive ticks (~3.7 s); hard band above 1.0 °C/s after 3 ticks (~1 s) — see §10 |
+| Probe stuck | two-stage warn-then-latch (§10): manual/software-PID warns at 120 s, latches at 300 s; firmware-PID latches at 120 s except during a hot plateau (warn 300 s / latch 600 s) |
+| Time budgets | 30-min roast (`MAX_ROAST_TIME_SECS`), 60-min uncharged `PID;ON` session (`MAX_PID_UNCHARGED_SESSION_SECS`), 90-min manual heat session (`MAX_MANUAL_HEAT_SESSION_SECS`) |
+| Actuator write failure | heater or fan write fails mid-tick after the shared retry |
+| Watchdog | the watchdog feed fails |
+
+The `<reason>` text is a human-readable diagnostic, not a stable contract
+(§10).
+
+### While latched
+
+- The state is `Error`, `fault_condition` is set, and STATUS field 20
+  (`FaultFlag`) reports `1`.
+- Heater output is zero and the fan is held at 100 %: the emergency fan
+  stickiness is re-enforced on every control tick, so a failed fan write
+  cannot silently drop the airflow over the hot bean mass.
+- Every wire command is rejected except the whitelist below; the rejection is
+  `ERR handler_failed invalid_state:fault_condition_active`.
+- A rejected `PROFILE` / `FANPROFILE` / `RORPROFILE` also discards its own
+  oldest staged payload: a refused command must not leave a staged setpoint
+  behind for a later accept.
+
+### Command × latch matrix
+
+Accepted while latched (13):
+
+| Wire command | Rationale |
+|---|---|
+| `READ` | monitoring — status snapshot |
+| `STATUS` / `STAT` | monitoring — STATUS line (carries `FaultFlag=1`) |
+| `TUNE;STATUS` | monitoring — report only; never starts a test |
+| `SIM;STATUS` | monitoring — plant status (simulation builds) |
+| `STOP` | safety — re-arms the latch (idempotent) |
+| `PID;OFF` / `PID,OFF` | the only sanctioned recovery (below) |
+| `CHAN;<code>` | handshake — records the code and acks; no actuator or latch side effect; rejecting it would break Artisan reconnects |
+| `UNITS;C` / `UNITS;F` | handshake — display scale only |
+| `FILT;<values>` | handshake — filter state only |
+| `STREAM;ON` / `STREAM;OFF` | telemetry opt-in; no actuator effect |
+| `CHARGE` / `CHARGE;<g>` | pure marker (DIFF E1) — never touches heater or fan |
+| `DROP` | pure marker — stops RoR-follow; no actuator effect |
+| `RORPROFILE;OFF` | unload only — no actuator effect |
+
+Rejected while latched — everything else, grouped:
+
+| Wire command | Class |
+|---|---|
+| `START`, `PREHEAT` | re-energizing; must never defeat a latched over-temp or stuck SSR (S2) |
+| `PID;ON` | re-energizing; never clears the latch (H11) |
+| `PID;SV`, `PID;T`, `PID;CHAN`, `PID;CT`, `PID;LIMIT`, `SETTARGET`, `PIDGAIN` | PID configuration |
+| `PROFILE`, `FANPROFILE`, `RORPROFILE;<points>` | profile loading |
+| `OT1`, `OT1,up`/`OT1,down`, `UP`, `DOWN`, `OT2`, `IO3`, `DCFAN` | manual actuator |
+| `REG` | diagnostic trigger |
+| `TUNE;<step>`, `TUNE;ABORT`, `TUNE;UNLOCK` | autotune control (only `TUNE;STATUS` is monitoring) |
+| `SIM;<everything except STATUS>` | plant control (test/debug surface) |
+| `#DUMP` | forensic dump — debugging surface, not monitoring |
+
+### Recovery — `PID;OFF` is the only door back
+
+`PID;OFF` (or `PID,OFF`; both parse to `ArtisanCommand::Stop`) is the
+**only** sanctioned recovery, and it is unconditional:
+
+1. Any active fault or emergency latch is cleared first — before the normal
+   stop runs — so the host always has a reachable door back to `Idle`.
+2. The roaster returns to `Idle`. The firmware PID loop is disarmed and
+   re-armed from scratch by the next `START`/`PREHEAT`, so the first
+   post-recovery tick cannot integrate error × latch-duration in a single
+   step (H1).
+3. The aborted roast's time anchors are dropped (N2) — the 30-minute budget
+   cannot fire mid-preheat of the next, empty-drum session.
+4. The normal stop then runs: heater cut, fan 100 %, and the **cooldown fan
+   latch** is armed — the fan stays at 100 % until bean temperature drops
+   below 60 °C (`COOLING_RELEASE_BEAN_TEMP_C`). A NaN or 0.0 °C reading never
+   releases it: a faulted or unread probe must not silently cut the airflow.
+
+Nothing else clears the latch:
+
+- Wire `STOP` arms it (operator stop; idempotent while latched).
+- `START`, `PREHEAT` and `PID;ON` are rejected while latched — a serial
+  client cannot defeat the latch by sending `START` + `OT1` (S2, audit
+  2026-10-16).
+- The internal `StopRoast` command routes through the same
+  `clear_emergency_explicit()` path, but it has no protocol producer.
+
+Evidence: `tests/latch_whitelist_matrix.rs` (exhaustive matrix with
+compiler-enforced classification), `tests/safety_repro_tests.rs` (S2), and the
+H11 tests (`pid_on_rejected_while_latched_and_keeps_latch`,
+`h11_pid_on_while_latched_is_rejected`).
+
+## 12. Protocol edge cases that matter
 
 ### Display scale persistence
 
@@ -481,7 +607,7 @@ The parser rejects malformed `FILT` payloads: a non-numeric first token or a val
 
 `READ` is for curve polling. `STATUS` is for operational introspection. Mixing those roles in an external client usually leads to confusion.
 
-## 12. Compatibility boundary with the official Artisan app
+## 13. Compatibility boundary with the official Artisan app
 
 LibreRoaster is compatible with Artisan where Artisan behaves like a serial controller speaking a TC4-flavored command set.
 
@@ -495,7 +621,7 @@ LibreRoaster is not intended to implement:
 
 That is why the protocol should be understood as **session compatibility**, not **ecosystem compatibility**.
 
-## 13. Practical examples
+## 14. Practical examples
 
 ### Basic startup sequence
 
@@ -541,7 +667,7 @@ The STATUS line always carries **20 fields**; the final field is the
 (`DerivativeValue`) is expressed in °C/min (or °F/min in Fahrenheit mode) —
 the Artisan RoR convention — not °C/s.
 
-## 14. Related documents
+## 15. Related documents
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — task and ownership model behind the protocol.
 - [`CONTROL_LOOP.md`](CONTROL_LOOP.md) — tick stages, command flow, and state transitions.
@@ -550,7 +676,8 @@ the Artisan RoR convention — not °C/s.
 - [`ARTISAN_MODES.md`](ARTISAN_MODES.md) — manual and profile roast workflows.
 - [`ARTISAN_ADVANCED.md`](ARTISAN_ADVANCED.md) — CHARGE/DROP, RoR-follow, and TUNE workflows.
 - `tests/artisan_transcript_replay.rs` — golden-transcript suite that pins the wire format.
+- `tests/latch_whitelist_matrix.rs` — executable spec behind the §11 command × latch matrix.
 
 ---
 
-*Last updated: 2026-10-24.*
+*Last updated: 2026-12-09.*
