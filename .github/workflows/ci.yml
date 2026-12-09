@@ -89,6 +89,24 @@ jobs:
       # no longer compiles would slip through CI silently.
       - name: Run doctests
         run: cargo test --locked --target x86_64-unknown-linux-gnu --features test --doc
+      # T12 (audit 2026-12): surface the command-latency canary's p50/p99/max
+      # to the workflow summary so the operational envelope is visible without
+      # digging through raw logs. Publication is additive and never blocks CI
+      # (continue-on-error): the canary itself already gates in "Run host tests"
+      # (--tests runs it). The test file is deliberately untouched.
+      - name: Publish latency canary (non-blocking)
+        continue-on-error: true
+        run: |
+          cargo test --locked --test command_latency_p99 --features test \
+            --target x86_64-unknown-linux-gnu -- --nocapture 2>&1 \
+            | tee /tmp/latency.log || true
+          {
+            echo '### Command latency canary (p50 / p99 / max)'
+            echo ''
+            echo '```'
+            grep -E "path: p50=[0-9]" /tmp/latency.log || echo '(no latency output captured)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   regression:
     name: Regression Tests
