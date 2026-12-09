@@ -612,6 +612,21 @@ impl RoasterControl {
     }
 
     fn handle_chan(&mut self, code: u16) -> Result<(), RoasterError> {
+        // T8 (audit 2026-12-09): the hardware has a FIXED mapping — physical
+        // channel 1 = ET, channel 2 = BT. Refuse any other ET/BT assignment
+        // instead of acknowledging it and silently swapping the curves.
+        // '0' means "None" in Artisan.
+        let et_digit = (code / 1000) % 10;
+        let bt_digit = (code / 100) % 10;
+        if !matches!(et_digit, 0 | 1) || !matches!(bt_digit, 0 | 2) {
+            warn!(
+                "CHAN;{:04} rejected: only ET=1 and BT=2 (or 0 = none) are supported",
+                code
+            );
+            return Err(RoasterError::InvalidState {
+                source: Some("chan_mapping_unsupported"),
+            });
+        }
         // S10: `CHAN;<code>` is a compound request, not a pure poll rate.
         // Store the raw code (the last two digits encode the CH3/CH4 mask
         // consumed by `read_extra_channels`) and acknowledge it verbatim; the

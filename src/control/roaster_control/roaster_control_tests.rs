@@ -281,6 +281,30 @@ fn artisan_chan_returns_ok() {
 }
 
 #[test]
+fn t8_chan_accepts_supported_mappings() {
+    let mut ctrl = make_control();
+    // ET=1/BT=2 (Artisan's default), ET=1/BT=2 with CH3/CH4 digits,
+    // CHAN;0200 (ET none, BT=2) and CHAN;0000 (both none).
+    for code in [1200u16, 1234, 200, 0] {
+        assert!(
+            ctrl.process_artisan_command(ArtisanCommand::Chan(code))
+                .is_ok(),
+            "CHAN;{code:04} must be accepted"
+        );
+    }
+}
+
+#[test]
+fn t8_chan_rejects_unsupported_mappings() {
+    let mut ctrl = make_control();
+    // ET=2/BT=1 (swapped curves) and ET=3 (channel we do not wire).
+    for code in [2100u16, 3400] {
+        let result = ctrl.process_artisan_command(ArtisanCommand::Chan(code));
+        assert!(result.is_err(), "CHAN;{code:04} must be rejected (T8)");
+    }
+}
+
+#[test]
 fn artisan_units_returns_ok() {
     let mut ctrl = make_control();
     let result = ctrl.process_artisan_command(ArtisanCommand::Units(true));
