@@ -26,7 +26,7 @@ combined with `simulated-sensors`.
 | Build | Cargo features | Sensor source | GPIO1 heat-sense | Main use |
 |---|---|---|---|---|
 | F1 | `embedded,simulated-sensors` | Synthetic medium curve; SPI idle | Compiled out | Board, UART, LED, PWM, and protocol bring-up |
-| F2 | `embedded,heat-sense` | Real MAX31856 over SPI | Active; manual switch | Full pinout, SPI, and heat-sense check |
+| F2 | `embedded,heat-sense` | Real MAX31856 over SPI | Active; manual switch, RIGHT (no current) by default | Full pinout, SPI, and heat-sense check |
 | F2 without interlock | `embedded` | Real MAX31856 over SPI | Compiled out | SPI and actuators without the GPIO1 interlock |
 | F3 | `embedded,simulated-typical-roast` | Synthetic typical curve; SPI idle | Compiled out | Guard-safe `START`/`Heating` test |
 | F4 | `embedded,simulated-web-medium-roast` | Published 696 s bean curve; ET = BT + 20 °C | Compiled out | Artisan end-to-end roast with a public profile |
@@ -55,7 +55,12 @@ combined with `simulated-sensors`.
   ignored.
 - **F2** uses the real MAX31856 driver and the real GPIO1 input. The custom
   chips in `diagram.json` provide the temperatures. This is the complete pinout
-  check.
+  check. The heat-sense slide switch starts in its RIGHT position (GPIO1 open,
+  no current) via `attrs.value "1"`, so headless scenario runs are deterministic;
+  flip it to LEFT in the GUI to simulate heater current flow (GPIO1 pulled low).
+  The diagram linter may warn `Unknown attribute "value"` for the slide switch —
+  the Wokwi registry metadata lags the parts docs, which list `value` as a valid
+  attribute, and the simulator honors it.
 - **F3** is F1 with a charge-dip curve whose positive BT slopes stay at or below
   about 0.33 °C/s. It starts at a 200 °C charge, drops to a ~100 °C turning
   point, then rises slowly enough that `START` can remain in `Heating` without
