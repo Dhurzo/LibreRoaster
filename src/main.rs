@@ -168,20 +168,25 @@ fn main() -> ! {
     // UART0 — never to the USB-Serial-JTAG port that carries the Artisan
     // protocol when connected over native USB. (If Artisan runs over UART0
     // instead, rebuild with the `jtag-serial` transport — logs and protocol
-    // must never share a wire.) In production we additionally set the level
-    // filter to Warn so per-tick info!/debug! chatter (a ~6/s MAX31856 read
-    // dump, plus control loop telemetry) stays off the log wire. The
-    // `instrumentation` feature on a debug build raises the filter to
-    // Debug — disable it for production flashes.
+    // must never share a wire.) Audit 2026-12-09 (T2): UART0 is also the
+    // documented Artisan wiring (GPIO20/21) and the DevKitM-1 USB-UART
+    // bridge, so the production default level is `Off` — no log traffic on
+    // the protocol wire. The `uart0-logs` feature raises it to Warn for
+    // bench bring-up and simulation. The `instrumentation` feature on a
+    // debug build raises the filter to Debug — disable it for production
+    // flashes.
     //
     // The long-term direction is a custom `log::Log` that writes to a
     // *separate* UART1 on GPIO0, so logs and protocol never share a wire.
     // That change requires HW validation on the bench and is left until the
     // board is physically wired; reducing the level here is the safe interim.
-    #[cfg(not(feature = "instrumentation"))]
-    esp_println::logger::init_logger(log::LevelFilter::Warn);
     #[cfg(feature = "instrumentation")]
     esp_println::logger::init_logger(log::LevelFilter::Debug);
+    #[cfg(all(not(feature = "instrumentation"), feature = "uart0-logs"))]
+    esp_println::logger::init_logger(log::LevelFilter::Warn);
+    // T2: production default — no log traffic on the Artisan wire.
+    #[cfg(all(not(feature = "instrumentation"), not(feature = "uart0-logs")))]
+    esp_println::logger::init_logger(log::LevelFilter::Off);
 
     info!("LibreRoaster v0.0.1 Alpha starting...");
 

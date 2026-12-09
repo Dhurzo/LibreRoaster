@@ -60,6 +60,11 @@ simulated-web-medium-roast = ["simulated-sensors"]
 # docs/HARDWARE.md §8): an unstretched AC optocoupler aliases with the 5 Hz
 # PWM and trips the safety latch on every roast.
 heat-sense = []
+# Audit 2026-12-09 (T2): esp-println writes logs to UART0, the same wire the
+# Artisan protocol uses when the host is connected via GPIO20/21 (or the
+# on-board USB-UART bridge). Logs are OFF by default; enable this feature only
+# on the bench / in simulation, or when Artisan uses the native USB port.
+uart0-logs = []
 # Bug V2-6: `regression` no longer pulls `embedded-hal-mock` (a std-only
 # crate) into the embedded build — that broke `riscv32 + regression` (the
 # `void` transitive dep wanted std, cascading into 14 errors). The

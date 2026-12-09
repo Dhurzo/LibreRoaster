@@ -4,7 +4,7 @@
     {
       "id": "f1-smoke",
       "file": "scenarios/f1-smoke.yaml",
-      "features": "embedded,simulated-sensors",
+      "features": "embedded,simulated-sensors,uart0-logs",
       "timeout_ms": 90000,
       "kind": "happy",
       "expect": [
@@ -21,7 +21,7 @@
     {
       "id": "f2-spi",
       "file": "scenarios/f2-spi.yaml",
-      "features": "embedded,heat-sense",
+      "features": "embedded,heat-sense,uart0-logs",
       "timeout_ms": 90000,
       "kind": "happy",
       "expect": [
@@ -40,7 +40,7 @@
     {
       "id": "f3-roast",
       "file": "scenarios/f3-roast.yaml",
-      "features": "embedded,simulated-typical-roast",
+      "features": "embedded,simulated-typical-roast,uart0-logs",
       "timeout_ms": 90000,
       "kind": "happy",
       "expect": [
@@ -58,7 +58,7 @@
     {
       "id": "f4-short",
       "file": "scenarios/f4-short.yaml",
-      "features": "embedded,simulated-web-medium-roast",
+      "features": "embedded,simulated-web-medium-roast,uart0-logs",
       "timeout_ms": 120000,
       "kind": "happy",
       "expect": [
@@ -74,7 +74,7 @@
     {
       "id": "f5-plant",
       "file": "scenarios/f5-plant.yaml",
-      "features": "embedded,simulated-plant",
+      "features": "embedded,simulated-plant,uart0-logs",
       "timeout_ms": 90000,
       "kind": "happy",
       "expect": [
@@ -92,7 +92,7 @@
     {
       "id": "f5-et-overtemp",
       "file": "scenarios/f5-et-overtemp.yaml",
-      "features": "embedded,simulated-plant",
+      "features": "embedded,simulated-plant,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
@@ -105,7 +105,7 @@
     {
       "id": "f5-sensor-fault",
       "file": "scenarios/f5-sensor-fault.yaml",
-      "features": "embedded,simulated-plant",
+      "features": "embedded,simulated-plant,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
@@ -118,7 +118,7 @@
     {
       "id": "f1-ror",
       "file": "scenarios/f1-ror.yaml",
-      "features": "embedded,simulated-sensors",
+      "features": "embedded,simulated-sensors,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
@@ -132,7 +132,7 @@
     {
       "id": "f3-comms-idle",
       "file": "scenarios/f3-comms-idle.yaml",
-      "features": "embedded,simulated-typical-roast",
+      "features": "embedded,simulated-typical-roast,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
@@ -144,7 +144,7 @@
     {
       "id": "f2-overtemp",
       "file": "scenarios/f2-overtemp.yaml",
-      "features": "embedded,heat-sense",
+      "features": "embedded,heat-sense,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
@@ -156,7 +156,7 @@
     {
       "id": "f2-sensor-fault",
       "file": "scenarios/f2-sensor-fault.yaml",
-      "features": "embedded,heat-sense",
+      "features": "embedded,heat-sense,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
@@ -168,7 +168,7 @@
     {
       "id": "f2-heatsense",
       "file": "scenarios/f2-heatsense.yaml",
-      "features": "embedded,heat-sense",
+      "features": "embedded,heat-sense,uart0-logs",
       "timeout_ms": 90000,
       "kind": "latch",
       "expect": [
