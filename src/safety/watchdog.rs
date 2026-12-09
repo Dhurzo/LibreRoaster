@@ -233,11 +233,13 @@ mod hw_watchdog {
             w.wdt_en()
                 .set_bit()
                 .wdt_stg0()
-                // 3 = ResetSystem (full chip reset, peripherals back to reset
-                // state). No RWDT interrupt handler exists in this firmware,
-                // so the Interrupt stage would leave a timeout unhandled.
-                // esp-hal `RwdtStageAction`: Off=0, Interrupt=1, ResetCpu=2,
-                // ResetSystem=3, ResetRtc=4.
+                // 3 = ResetCore: resets the CPU and the whole DIGITAL system
+                // (LEDC, GPIO matrix → the SSR pin is released), but not the
+                // RTC domain / PMU. Enough to drop the heater. No RWDT
+                // interrupt handler exists in this firmware, so the Interrupt
+                // stage would leave a timeout unhandled.
+                // esp-hal 1.2.1 `RwdtStageAction`: Off=0, Interrupt=1,
+                // ResetCpu=2, ResetCore=3, ResetSystem=4.
                 .bits(3)
                 .wdt_sys_reset_length()
                 .bits(WDT_RESET_PULSE_LEN)
