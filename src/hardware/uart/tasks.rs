@@ -75,12 +75,41 @@ pub async fn send_stream(data: &str) -> Result<(), crate::input::InputError> {
 /// fragment is dropped (matching the event-queue path's behaviour), and a
 /// bare terminator still surfaces as an `EmptyCommand` parse error exactly
 /// once per empty line.
+///
+/// BUG-2c-1 discipline (audit 2026-10-16, extended to the legacy USB path by
+/// P1-5/fd2ae1e): a line longer than the 256-byte assembly buffer is an
+/// overflow. The corrupted line is surfaced as `ERR buffer_overflow` — the
+/// same token the generic transport emits for an over-long line
+/// (`push_to_event_queue` + `process_event_queue`, PROTOCOL.md §10) — and the
+/// drain CONTINUES: the rest of the chunk is consumed until the corrupted
+/// line's terminator, then normal line assembly resumes. A complete clean
+/// command queued behind the overflow in the same chunk therefore executes in
+/// this same turn instead of being parked (the old `return` dropped the whole
+/// rest of the chunk). Mirrors `usb_cdc::tasks::process_usb_command_data`.
 pub fn process_command_data(data: &[u8]) {
     // For test compatibility, we process directly without the event queue
     const COMMAND_BUFFER_SIZE: usize = 256;
     let mut command = Vec::<u8, COMMAND_BUFFER_SIZE>::new();
     let mut processed_any = false;
+    // While true, bytes are consumed WITHOUT assembly until the corrupted
+    // line's terminator arrives (mirrors `EventQueueOverflow::discarding` in
+    // the generic transport), so the bytes after an overflow are not
+    // mis-assembled into the next command.
+    let mut discarding = false;
+
     for &byte in data {
+        if discarding {
+            if byte == 0x0D || byte == 0x0A {
+                discarding = false;
+                // The corrupted line's terminator closes its overflow event.
+                // Mark a line as seen so the trailing LF of a CRLF pair does
+                // not emit a second (spurious) EmptyCommand — the generic
+                // transport emits exactly one ERR per overflow.
+                processed_any = true;
+            }
+            continue;
+        }
+
         if byte == 0x0D || byte == 0x0A {
             // A line is due when it holds bytes, or when this is the very
             // first terminator of the buffer (bare `\r` = empty command).
@@ -93,9 +122,14 @@ pub fn process_command_data(data: &[u8]) {
             }
             continue;
         }
+
         if command.push(byte).is_err() {
-            send_parse_error_internal(ParseError::CommandTooLong);
-            return;
+            // Line-buffer overflow: surface it like the generic transport and
+            // keep draining the chunk (do NOT return — a clean command behind
+            // the overflow must still execute this turn).
+            send_parse_error_internal(ParseError::BufferOverflow);
+            command.clear();
+            discarding = true;
         }
     }
 }

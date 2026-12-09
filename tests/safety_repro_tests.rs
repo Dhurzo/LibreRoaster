@@ -86,8 +86,8 @@ impl Fan for DeadFan {
 //   - NaN trap:      never fires (0.0 is finite)
 //   - RoR guard:     not armed in manual mode (pid_enabled == false)
 //   - probe-stuck:   armed at any duty > 0; two-stage in manual
-//                    300 s. This repro's loop spans only milliseconds of REAL
-//                    time, so neither window elapses inside it.
+//                    300 s. The loop spans 118.8 s of synthetic control time
+//                    (360 × 330 ms), so neither stage elapses inside it.
 //   - staleness:     reads keep arriving, so never stale
 //   - comms-idle:    Artisan polls READ every ~1 s, refreshing
 //                    `last_command_received_at_ms` on EVERY command
@@ -100,19 +100,29 @@ fn s1_dead_probe_manual_roast_runs_without_sensor_supervision() {
     let t0 = Instant::now();
     tick(&mut ctrl, 25.0, 30.0, t0);
 
-    // any duty > 0, but this loop advances only REAL milliseconds of clock,
-    // elapse inside it.
-    ctrl.process_artisan_command(ArtisanCommand::SetHeater(30))
+    // Commands ride the SAME synthetic clock as the control ticks: the plain
+    // `process_artisan_command` stamps the command with the real wall clock,
+    // which would desync `last_command_received_at_ms` from the synthetic tick
+    // time and trip the 15 s comms-idle backstop mid-loop.
+    ctrl.process_artisan_command_at(ArtisanCommand::SetHeater(30), t0)
         .expect("OT1 30");
     assert!(ctrl.get_status().artisan_control);
 
-    // ~2 minutes of simulated roasting with the dead probe (valid 0.0 °C)
-    // and Artisan-style READ polling on every tick.
-    for _ in 0..360 {
-        let now = Instant::now();
+    // ~2 minutes of simulated roasting with the dead probe (valid 0.0 °C) and
+    // Artisan-style READ polling on every tick. Each tick advances ONE embedded
+    // control interval (330 ms) on a synthetic clock anchored at `t0`, so 360
+    // ticks span 118.8 s of CONTROL time: long enough for the 50 %/s slew to
+    // ramp clear of the SSR min-duty deadband — where `effective_percentage`
+    // publishes exactly 0.0 and the real-clock version of this loop was a
+    // wall-clock coin flip (see S2's note) — and short enough to stay under the
+    // manual probe-stuck latch (300 s).
+    let mut last = t0;
+    for i in 0..360 {
+        let now = t0 + Duration::from_millis(330 * (i + 1));
+        last = now;
         ctrl.update_temperatures(0.0, 0.0, now)
             .expect("dead probe read");
-        ctrl.process_artisan_command(ArtisanCommand::ReadStatus)
+        ctrl.process_artisan_command_at(ArtisanCommand::ReadStatus, now)
             .expect("READ poll");
         let _ = ctrl.update_control(now);
     }
@@ -134,9 +144,11 @@ fn s1_dead_probe_manual_roast_runs_without_sensor_supervision() {
     );
 
     // The LAST resort is temporal: MAX_ROAST_TIME (30 min) eventually fires.
-    let far = Instant::now() + Duration::from_millis((MAX_ROAST_TIME_SECS as u64 + 60) * 1000);
+    // `far` derives from the SYNTHETIC last tick (never the real wall clock),
+    // keeping the whole backstop check on the deterministic clock.
+    let far = last + Duration::from_millis((MAX_ROAST_TIME_SECS as u64 + 60) * 1000);
     ctrl.update_temperatures(0.0, 0.0, far).expect("read");
-    ctrl.process_artisan_command(ArtisanCommand::ReadStatus)
+    ctrl.process_artisan_command_at(ArtisanCommand::ReadStatus, far)
         .expect("READ poll");
     let _ = ctrl.update_control(far);
     assert!(
