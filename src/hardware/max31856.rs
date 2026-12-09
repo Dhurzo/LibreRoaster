@@ -350,6 +350,13 @@ where
         Ok(())
     }
 
+    /// T5 (audit 2026-12-09): true once the one-shot conversion finished.
+    /// The MAX31856 self-clears CR0.1SHOT (bit 6) when the conversion is done.
+    pub fn conversion_done(&mut self) -> Result<bool, Max31856Error> {
+        let cr0 = self.read_register(0x00)?;
+        Ok(cr0 & 0x40 == 0)
+    }
+
     /// Read the most recent conversion result (temperature + fault register).
     pub fn read_conversion_result(&mut self) -> Result<Max31856Reading, Max31856Error> {
         self.read_conversion_block()

@@ -2,7 +2,7 @@
 edition      = "2021"
 name         = "libreroaster"
 rust-version = "1.95"
-version      = "0.0.1-alpha"
+version      = "0.0.2-alpha"
 description  = "OpenSource Coffee Bean Roaster compatible with Artisan+"
 authors      = ["Juan Ángel López"]
 license      = "Apache-2.0"
@@ -60,6 +60,11 @@ simulated-web-medium-roast = ["simulated-sensors"]
 # docs/HARDWARE.md §8): an unstretched AC optocoupler aliases with the 5 Hz
 # PWM and trips the safety latch on every roast.
 heat-sense = []
+# Audit 2026-12-09 (T2): esp-println writes logs to UART0, the same wire the
+# Artisan protocol uses when the host is connected via GPIO20/21 (or the
+# on-board USB-UART bridge). Logs are OFF by default; enable this feature only
+# on the bench / in simulation, or when Artisan uses the native USB port.
+uart0-logs = []
 # Bug V2-6: `regression` no longer pulls `embedded-hal-mock` (a std-only
 # crate) into the embedded build — that broke `riscv32 + regression` (the
 # `void` transitive dep wanted std, cascading into 14 errors). The
@@ -81,8 +86,8 @@ heapless         = "0.9.2"
 embedded-hal     = "1.0.0"
 embedded-hal-02 = { package = "embedded-hal", version = "0.2.7", optional = true }
 embedded-hal-bus = "0.3.0"
-embedded-io       = "0.6.1"
-embedded-io-async = "0.6.1"
+embedded-io       = "0.7.1"
+embedded-io-async = "0.7.0"
 embassy-time     = "0.5.0"
 embassy-time-driver = { version = "0.2.1", features = ["tick-hz-1_000_000"] }
 
@@ -115,7 +120,7 @@ esp-rtos = { version = "0.4.0", features = [
 esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32c3", "log-04"] }
 log                    = "0.4.27"
 
-esp-alloc = "0.9.0"
+esp-alloc = "0.11.0"
 esp-backtrace = { version = "0.18.1", features = [
   "esp32c3",
   "panic-handler",

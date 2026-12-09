@@ -30,7 +30,7 @@ already include it. See [`docs/CONNECTION_TYPES.md`](docs/CONNECTION_TYPES.md) f
 
 ## 🚧 Project Status
 
-**v0.0.1 Alpha** — development on `develop`.
+**v0.0.2-alpha** — development on `develop`.
 
 | Milestone | Status |
 |---|---|

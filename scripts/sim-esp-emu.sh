@@ -28,7 +28,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-FEATURES="${FEATURES:-embedded,simulated-sensors}"
+FEATURES="${FEATURES:-embedded,simulated-sensors,uart0-logs}"
 TARGET="riscv32imc-unknown-none-elf"
 ELF="target/${TARGET}/release/libreroaster"
 OUT_DIR="target/esp-emu"

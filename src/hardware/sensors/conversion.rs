@@ -500,6 +500,36 @@ impl SensorConversionHub {
         ))
         .await;
 
+        // T5 (audit 2026-12-09): poll CR0.1SHOT for up to 30 ms extra (5 ms
+        // steps) so we do not read the PREVIOUS conversion. NON-FATAL: if a
+        // channel is still not ready we read anyway (same as before) and only
+        // log it — a wrong guess about the conversion time must never turn
+        // into a sensor fault. A channel whose trigger failed is not polled.
+        let mut bean_ready = bean_trigger_result.is_err();
+        let mut env_ready = env_trigger_result.is_err();
+        let mut extra_waits: u8 = 0;
+        loop {
+            if !bean_ready {
+                bean_ready = self.bean_sensor.conversion_done().unwrap_or(false);
+            }
+            if !env_ready {
+                env_ready = self.env_sensor.conversion_done().unwrap_or(false);
+            }
+            if (bean_ready && env_ready) || extra_waits >= 6 {
+                break;
+            }
+            extra_waits += 1;
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(5)).await;
+        }
+        if extra_waits > 0 {
+            log::debug!(
+                "MAX31856: conversion needed {} extra 5 ms waits (bean_ready={}, env_ready={})",
+                extra_waits,
+                bean_ready,
+                env_ready
+            );
+        }
+
         // Read bean sensor result - fast SPI read, ~50us. The CJ reading
         // rides along only when the channel itself is healthy (H13).
         let bean_result = bean_trigger_result

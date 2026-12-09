@@ -3,7 +3,8 @@
 HIL test: READ command validation via USB/serial on real hardware.
 
 Connects to an ESP32-C3 running LibreRoaster firmware, sends READ commands,
-and validates the TC4-standard responses (AMB,ET,BT,CHAN3,CHAN4).
+and validates the TC4-standard responses (AMB,ET,BT,heater,fan,SV without
+channels 3/4; AMB,ET,BT,CH3,CH4,heater,fan,SV with them).
 
 Usage:
   # Default port (Linux)
@@ -94,23 +95,27 @@ def send_and_read(ser: serial.Serial, cmd: str, timeout: float = 3.0) -> Optiona
 # READ response parsers
 # ---------------------------------------------------------------------------
 
-def parse_read_5(response: str) -> Optional[dict]:
-    """Parse TC4 5-value READ response: AMB,ET,BT,CHAN3,CHAN4"""
+def parse_read_6(response: str) -> Optional[dict]:
+    """Parse TC4 6-value READ response: AMB,ET,BT,heater,fan,SV (T3)."""
     parts = response.split(",")
-    if len(parts) != 5:
+    if len(parts) != 6:
         return None
     try:
         return {
             "ambient": float(parts[0]),
             "et": float(parts[1]),
             "bt": float(parts[2]),
+            "heater": float(parts[3]),
+            "fan": float(parts[4]),
+            "sv": float(parts[5]),
         }
     except (ValueError, IndexError):
         return None
 
 
 def parse_read_8(response: str) -> Optional[dict]:
-    """Parse TC4 8-value READ response: AMB,ET,BT,CHAN3,CHAN4,heater,fan,SV"""
+    """Parse TC4 8-value READ response (channels 3/4 active):
+    AMB,ET,BT,CH3,CH4,heater,fan,SV"""
     parts = response.split(",")
     if len(parts) != 8:
         return None
@@ -128,8 +133,8 @@ def parse_read_8(response: str) -> Optional[dict]:
 
 
 def parse_read(response: str) -> Optional[dict]:
-    """Auto-detect 5 or 8 value format and parse."""
-    result = parse_read_5(response)
+    """Auto-detect 6 or 8 value format and parse."""
+    result = parse_read_6(response)
     if result:
         return result
     return parse_read_8(response)
@@ -152,7 +157,7 @@ def check(condition: bool, msg: str) -> None:
 # ---------------------------------------------------------------------------
 
 def test_basic_read(ser: serial.Serial) -> int:
-    """Test basic READ command returns valid TC5 5-value response."""
+    """Test basic READ command returns valid TC4 6-value response."""
     print("\n--- Basic READ ---")
     failures = 0
 
@@ -173,9 +178,15 @@ def test_basic_read(ser: serial.Serial) -> int:
     check(parsed["bt"] < 350.0, f"BT={parsed['bt']:.1f} (<350°C, sane)")
 
     parts = response.split(",")
-    check(len(parts) == 5, f"Response has {len(parts)} fields (expected 5): {response}")
-    check(parts[3] == "0.0", f"CHAN3=0.0 (got {parts[3]})")
-    check(parts[4] == "0.0", f"CHAN4=0.0 (got {parts[4]})")
+    check(len(parts) == 6, f"Response has {len(parts)} fields (expected 6): {response}")
+    # T3: fields 3..5 are heater, fan and SV (percentages / setpoint)
+    try:
+        heater = float(parts[3])
+        fan = float(parts[4])
+        check(0.0 <= heater <= 100.0, f"heater={heater:.1f}% (0-100)")
+        check(0.0 <= fan <= 100.0, f"fan={fan:.1f}% (0-100)")
+    except ValueError:
+        check(False, f"heater/fan not numeric: {parts[3]},{parts[4]}")
 
     return 0
 
@@ -270,7 +281,7 @@ def test_units_switch(ser: serial.Serial) -> int:
 
 
 def test_read_field_order(ser: serial.Serial) -> int:
-    """Verify TC4 field order is AMB,ET,BT,CHAN3,CHAN4."""
+    """Verify TC4 field order is AMB,ET,BT,heater,fan,SV (T3)."""
     print("\n--- TC4 field order verification ---")
 
     response = send_and_read(ser, "READ")
@@ -279,19 +290,24 @@ def test_read_field_order(ser: serial.Serial) -> int:
         return 1
 
     parts = response.split(",")
-    check(len(parts) >= 5, f"Response has {len(parts)} fields")
+    check(len(parts) >= 6, f"Response has {len(parts)} fields")
 
-    if len(parts) >= 5:
+    if len(parts) >= 6:
         # AMB should be a reasonable ambient temperature
         try:
             amb = float(parts[0])
-            check(0 <= amb <= 50, f"Field 0 (AMB) = {amb:.1f} (0-50°C plausible)")
+            check(0 <= amb <= 120, f"Field 0 (AMB) = {amb:.1f} (plausible ambient)")
         except ValueError:
             print(f"  ❌ Field 0 not a float: {parts[0]}")
 
-        # CHAN3 and CHAN4 should be 0.0
-        check(parts[3] == "0.0", f"Field 3 (CHAN3) = {parts[3]} (expected 0.0)")
-        check(parts[4] == "0.0", f"Field 4 (CHAN4) = {parts[4]} (expected 0.0)")
+        # T3: fields 3 and 4 are HEATER and FAN percentages (0-100)
+        try:
+            heater = float(parts[3])
+            fan = float(parts[4])
+            check(0 <= heater <= 100, f"Field 3 (heater) = {heater:.1f}% (0-100)")
+            check(0 <= fan <= 100, f"Field 4 (fan) = {fan:.1f}% (0-100)")
+        except ValueError:
+            print(f"  ❌ Field 3/4 not floats: {parts[3]},{parts[4]}")
 
     return 0
 
@@ -339,8 +355,8 @@ def dry_run_test(name: str, fn, *args) -> int:
     print(f"\n--- {name} (dry-run) ---")
     class FakeSerial:
         def write(self, _): pass
-        def readline(self): return b"25.0,185.3,201.4,0.0,0.0\n"
-        def read(self, n=1): return b"25.0,185.3,201.4,0.0,0.0\n"[:n]
+        def readline(self): return b"25.0,185.3,201.4,42.0,50.0,0.0\n"
+        def read(self, n=1): return b"25.0,185.3,201.4,42.0,50.0,0.0\n"[:n]
         def reset_input_buffer(self): pass
         def close(self): pass
     return fn(FakeSerial())

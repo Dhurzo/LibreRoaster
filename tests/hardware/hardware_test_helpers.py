@@ -36,12 +36,14 @@ def parse_test_output(line: str) -> Optional[Tuple[str, bool, str]]:
 
 
 def parse_read_response(line: str) -> Optional[Dict[str, float]]:
-    """Parse a TC4-style ``AMB,ET,BT,0.0,0.0`` READ response.
+    """Parse a TC4 READ response — 6-field ``AMB,ET,BT,heater,fan,SV`` or
+    8-field ``AMB,ET,BT,CH3,CH4,heater,fan,SV`` when channels 3/4 are active
+    (T3, audit 2026-12-09).
 
     Returns ``{ambient, et, bt}`` or ``None`` on parse failure.
     """
     parts = line.strip().split(',')
-    if len(parts) != 5:
+    if len(parts) not in (6, 8):
         return None
     try:
         return {

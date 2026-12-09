@@ -612,6 +612,21 @@ impl RoasterControl {
     }
 
     fn handle_chan(&mut self, code: u16) -> Result<(), RoasterError> {
+        // T8 (audit 2026-12-09): the hardware has a FIXED mapping — physical
+        // channel 1 = ET, channel 2 = BT. Refuse any other ET/BT assignment
+        // instead of acknowledging it and silently swapping the curves.
+        // '0' means "None" in Artisan.
+        let et_digit = (code / 1000) % 10;
+        let bt_digit = (code / 100) % 10;
+        if !matches!(et_digit, 0 | 1) || !matches!(bt_digit, 0 | 2) {
+            warn!(
+                "CHAN;{:04} rejected: only ET=1 and BT=2 (or 0 = none) are supported",
+                code
+            );
+            return Err(RoasterError::InvalidState {
+                source: Some("chan_mapping_unsupported"),
+            });
+        }
         // S10: `CHAN;<code>` is a compound request, not a pure poll rate.
         // Store the raw code (the last two digits encode the CH3/CH4 mask
         // consumed by `read_extra_channels`) and acknowledge it verbatim; the
@@ -742,19 +757,25 @@ impl RoasterControl {
         self.batch.on_setpoint_override();
         let target_celsius = self.cap_pid_target(target_celsius);
         self.status.target_temp = target_celsius;
+        // Remember the host setpoint: `PID;ON` / `START` will start from it.
+        self.host_sv = Some(target_celsius);
         if matches!(self.state, RoasterState::Heating | RoasterState::Stable)
             && !self.status.pid_enabled
         {
             // F-C6: SV during a manual takeover mid-roast → bumpless resume.
             self.resume_pid_bumpless(target_celsius)?;
-        } else {
-            let was_enabled = self.status.pid_enabled;
+        } else if self.status.pid_enabled {
+            // PID already running: just move the setpoint.
             self.enable_pid_control(target_celsius)?;
-            if !was_enabled {
-                // M-4 (audit 2026-10-06): manual → PID via PID;SV outside a
-                // roast. Same rule as N1: no inherited manual detector clock.
-                self.reset_probe_stuck_detector();
-            }
+        } else {
+            // Audit 2026-12-09 (T1): TC4 semantics. With the firmware PID OFF,
+            // `PID;SV` only records the setpoint. It must NOT energize the
+            // heater nor leave manual mode — Artisan sends `PID;SV` on every
+            // SV slider move without checking whether the PID is on.
+            info!(
+                "PID;SV with PID off: setpoint {:.1}°C stored, heater unchanged",
+                target_celsius
+            );
         }
         info!(
             "Target temperature set to {:.1}°C (raw input: {:.1})",

@@ -161,9 +161,11 @@ enum WireLine {
     Err,
     /// `#...` — handshake ack or spontaneous telemetry.
     Hash,
-    /// READ with PID off: `AMB,ET,BT,0.0,0.0` (5 numeric fields).
-    Read5,
-    /// READ with PID on: `AMB,ET,BT,0.0,0.0,HEATER,FAN,SV` (8 numeric fields).
+    /// READ without channels 3/4: `AMB,ET,BT,HEATER,FAN,SV` (6 numeric
+    /// fields). SV is `0.0` while the PID is off (T3).
+    Read6,
+    /// READ with channels 3/4 requested (`CHAN;..34`):
+    /// `AMB,ET,BT,CH3,CH4,HEATER,FAN,SV` (8 numeric fields).
     Read8,
     /// STATUS deep telemetry (exactly 20 fields, mixed types).
     Status20,
@@ -180,7 +182,7 @@ fn classify(line: &str) -> WireLine {
         return WireLine::Hash;
     }
     match line.split(',').count() {
-        5 => WireLine::Read5,
+        6 => WireLine::Read6,
         8 => WireLine::Read8,
         20 => WireLine::Status20,
         _ => WireLine::Unexpected,
@@ -194,10 +196,10 @@ fn assert_all_lines_wellformed(outputs: &[StdString]) -> Vec<WireLine> {
     for line in outputs {
         match classify(line) {
             WireLine::Unexpected => panic!(
-                "unexpected wire line (legacy 4-field READ?): '{line}'. \
-                 The production pipeline must emit the TC4 5/8-field READ."
+                "unexpected wire line (legacy 4/5-field READ?): '{line}'. \
+                 The production pipeline must emit the TC4 6/8-field READ."
             ),
-            WireLine::Read5 => {
+            WireLine::Read6 => {
                 let fields: Vec<&str> = line.split(',').collect();
                 for field in &fields {
                     assert!(
@@ -205,24 +207,26 @@ fn assert_all_lines_wellformed(outputs: &[StdString]) -> Vec<WireLine> {
                         "READ field must be numeric, got '{field}' in '{line}'"
                     );
                 }
-                assert_eq!(
-                    fields[3], "0.0",
-                    "CHAN3 placeholder must be 0.0, got '{}' in '{line}'",
-                    fields[3]
+                // T3: fields 3..5 are now HEATER,FAN,SV (percentages), not
+                // CHAN3/CHAN4 placeholders.
+                let heater: f32 = fields[3].parse().unwrap();
+                let fan: f32 = fields[4].parse().unwrap();
+                assert!(
+                    (0.0..=100.0).contains(&heater),
+                    "heater {heater} out of range in '{line}'"
                 );
-                assert_eq!(
-                    fields[4], "0.0",
-                    "CHAN4 placeholder must be 0.0, got '{}' in '{line}'",
-                    fields[4]
+                assert!(
+                    (0.0..=100.0).contains(&fan),
+                    "fan {fan} out of range in '{line}'"
                 );
-                classes.push(WireLine::Read5);
+                classes.push(WireLine::Read6);
             }
             WireLine::Read8 => {
                 let fields: Vec<&str> = line.split(',').collect();
                 for field in &fields {
                     assert!(
                         field.parse::<f32>().is_ok(),
-                        "PID READ field must be numeric, got '{field}' in '{line}'"
+                        "READ-with-channels field must be numeric, got '{field}' in '{line}'"
                     );
                 }
                 classes.push(WireLine::Read8);
@@ -269,8 +273,8 @@ fn connect_handshake_transcript_replays_cleanly() {
 
     let classes = assert_all_lines_wellformed(&outputs);
     assert!(
-        classes.contains(&WireLine::Read5),
-        "READ during the handshake session must be the 5-field TC4 format"
+        classes.contains(&WireLine::Read6),
+        "READ during the handshake session must be the 6-field TC4 format"
     );
     // No drops: the channel absorbs Artisan's session-open burst.
     assert!(
@@ -301,14 +305,16 @@ fn software_pid_slider_session_replays_cleanly() {
     );
     let classes = assert_all_lines_wellformed(&outputs);
     // Artisan's software PID drives OT1 without ever sending START/PID;ON —
-    // so the wire stays in the 5-field format for the whole session.
+    // and the session never asks for channels 3/4, so the wire stays in the
+    // 6-field format for the whole session (T3: 8 fields only come with
+    // `CHAN;..34`).
     assert!(
         classes.iter().all(|c| *c != WireLine::Read8),
-        "software-PID mode must never flip READ to the 8-field PID format"
+        "software-PID mode without CHAN;..34 must never emit the 8-field READ"
     );
     assert!(
-        classes.contains(&WireLine::Read5),
-        "READ must be the 5-field TC4 format"
+        classes.contains(&WireLine::Read6),
+        "READ must be the 6-field TC4 format"
     );
 
     // Roast end = `OT1;0` (what Artisan sends): heater must land at 0.
@@ -341,17 +347,35 @@ fn firmware_pid_session_replays_cleanly() {
     );
     let classes = assert_all_lines_wellformed(&outputs);
 
-    // With PID on, READ must carry the 8-field variant Artisan's
-    // `rsplit(',')` parses (HEATER, FAN, SV at fields 5..7).
+    // T3: the 6-field READ now always carries HEATER,FAN,SV — the firmware-PID
+    // session (CHAN;1200, no channels 3/4) never emits 8 fields. "PID on" is
+    // deduced from SV != 0.0, not from the field count.
     assert!(
-        classes.contains(&WireLine::Read8),
-        "READ with PID on must be the 8-field TC4 PID format, got: {:?}",
+        classes.iter().all(|c| *c != WireLine::Read8),
+        "firmware-PID session without CHAN;..34 must never emit the 8-field READ"
+    );
+    assert!(
+        outputs
+            .iter()
+            .filter(|l| classify(l) == WireLine::Read6)
+            .any(|l| l.rsplit(',').next() != Some("0.0")),
+        "with the firmware PID on, READ must carry a non-zero SV, got: {:?}",
         outputs
     );
-    // After `PID;OFF` the final READ drops back to 5 fields.
+    // After `PID;OFF` the final READ shows SV back at 0.0.
     assert!(
-        classes.contains(&WireLine::Read5),
-        "READ after PID;OFF must return to the 5-field format"
+        classes.contains(&WireLine::Read6),
+        "READ must stay in the 6-field format"
+    );
+    let last_read_sv = outputs
+        .iter()
+        .filter(|l| classify(l) == WireLine::Read6)
+        .last()
+        .and_then(|l| l.rsplit(',').next());
+    assert_eq!(
+        last_read_sv,
+        Some("0.0"),
+        "the READ after PID;OFF must show SV = 0.0"
     );
     // STATUS must always be the 20-field deep telemetry line.
     assert!(
@@ -393,15 +417,16 @@ fn light_roast_slider_session_replays_cleanly() {
         outputs
     );
     let classes = assert_all_lines_wellformed(&outputs);
-    // A light roast driven by Artisan's software PID never sends START —
-    // the wire stays in the 5-field format for the whole session.
+    // A light roast driven by Artisan's software PID never sends START and
+    // never asks for channels 3/4 — the wire stays in the 6-field format for
+    // the whole session (T3).
     assert!(
         classes.iter().all(|c| *c != WireLine::Read8),
-        "light-roast slider mode must never flip READ to the 8-field format"
+        "light-roast slider mode without CHAN;..34 must never emit the 8-field READ"
     );
     assert!(
-        classes.contains(&WireLine::Read5),
-        "READ must be the 5-field TC4 format"
+        classes.contains(&WireLine::Read6),
+        "READ must be the 6-field TC4 format"
     );
     // Handshake acks present (Artisan hard-requires the '#' prefix).
     assert!(outputs.iter().any(|l| l.as_str() == "#1200"));

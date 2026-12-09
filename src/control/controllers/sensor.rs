@@ -228,6 +228,19 @@ impl SensorController {
         }
     }
 
+    /// T4 (audit 2026-12-09): true when the channel the PID consumes
+    /// (`pid_channel == 1` → ET, anything else → BT, mirroring the PV
+    /// selector in `RoasterControl::update_control`) did not deliver a clean
+    /// sample on the last read — its `status.*_temp` is a HELD value, so the
+    /// PID must not integrate against it.
+    pub fn pv_channel_faulted(&self, pid_channel: u8) -> bool {
+        if pid_channel == 1 {
+            self.consecutive_env_faults > 0 || self.consecutive_env_range_faults > 0
+        } else {
+            self.consecutive_bean_faults > 0 || self.consecutive_bean_range_faults > 0
+        }
+    }
+
     /// Validate, offset, and publish a fresh sample into `status`.
     ///
     /// Faulted channels hold their last valid value until debounced to NaN;
@@ -250,51 +263,69 @@ impl SensorController {
         // aborting. Non-finite input (NaN/Inf, an explicit fault marker,
         // never a real reading) aborts immediately, as does genuine
         // overtemp inside the valid band (checked below).
+        // T6 (audit 2026-12-09): a single finite out-of-range spike HOLDS that
+        // channel for this tick instead of returning early — the other channel
+        // must still be processed. Non-finite input and a 2nd consecutive
+        // spike still abort (unchanged S3 rule).
+        let mut bean_hold = false;
         if !bean_fault.has_fault()
             && (!bean_temp.is_finite() || !Self::is_temperature_valid(bean_temp))
         {
-            if bean_temp.is_finite() {
-                self.consecutive_bean_range_faults =
-                    self.consecutive_bean_range_faults.saturating_add(1);
-                if self.consecutive_bean_range_faults < 2 {
-                    return Ok(());
-                }
+            if !bean_temp.is_finite() {
+                return Err(RoasterError::TemperatureOutOfRange {
+                    source: Some("temperature_out_of_valid_range"),
+                });
             }
-            return Err(RoasterError::TemperatureOutOfRange {
-                source: Some("temperature_out_of_valid_range"),
-            });
+            self.consecutive_bean_range_faults =
+                self.consecutive_bean_range_faults.saturating_add(1);
+            if self.consecutive_bean_range_faults >= 2 {
+                return Err(RoasterError::TemperatureOutOfRange {
+                    source: Some("temperature_out_of_valid_range"),
+                });
+            }
+            bean_hold = true;
+        } else {
+            self.consecutive_bean_range_faults = 0;
         }
-        self.consecutive_bean_range_faults = 0;
+
+        let mut env_hold = false;
         if !env_fault.has_fault()
             && (!env_temp.is_finite() || !Self::is_temperature_valid(env_temp))
         {
-            if env_temp.is_finite() {
-                self.consecutive_env_range_faults =
-                    self.consecutive_env_range_faults.saturating_add(1);
-                if self.consecutive_env_range_faults < 2 {
-                    return Ok(());
-                }
+            if !env_temp.is_finite() {
+                return Err(RoasterError::TemperatureOutOfRange {
+                    source: Some("temperature_out_of_valid_range"),
+                });
             }
-            return Err(RoasterError::TemperatureOutOfRange {
-                source: Some("temperature_out_of_valid_range"),
-            });
+            self.consecutive_env_range_faults = self.consecutive_env_range_faults.saturating_add(1);
+            if self.consecutive_env_range_faults >= 2 {
+                return Err(RoasterError::TemperatureOutOfRange {
+                    source: Some("temperature_out_of_valid_range"),
+                });
+            }
+            env_hold = true;
+        } else {
+            self.consecutive_env_range_faults = 0;
         }
-        self.consecutive_env_range_faults = 0;
+
+        // A channel is "clean" this tick only if it has no fault AND is not held.
+        let bean_clean = !bean_fault.has_fault() && !bean_hold;
+        let env_clean = !env_fault.has_fault() && !env_hold;
 
         // Write `status.*_temp` ONLY when the channel is not faulted; if the
         // channel is faulted AND its own debounce counter has reached the
         // threshold, poison with NaN; otherwise leave the previous value in
         // `status.*_temp` untouched — a real hold of the last valid reading.
-        if !bean_fault.has_fault() {
+        if bean_clean {
             status.bean_temp = bean_temp + BT_THERMOCOUPLE_OFFSET;
-        } else if self.consecutive_bean_faults >= SENSOR_FAULT_DEBOUNCE {
+        } else if bean_fault.has_fault() && self.consecutive_bean_faults >= SENSOR_FAULT_DEBOUNCE {
             status.bean_temp = f32::NAN;
         }
         // else: status.bean_temp keeps the last valid value (real hold).
 
-        if !env_fault.has_fault() {
+        if env_clean {
             status.env_temp = env_temp + ET_THERMOCOUPLE_OFFSET;
-        } else if self.consecutive_env_faults >= SENSOR_FAULT_DEBOUNCE {
+        } else if env_fault.has_fault() && self.consecutive_env_faults >= SENSOR_FAULT_DEBOUNCE {
             status.env_temp = f32::NAN;
         }
         // else: status.env_temp keeps the last valid value (real hold).
@@ -310,19 +341,19 @@ impl SensorController {
         // single-channel fault (e.g. the supported BT-only config with ET
         // unplugged) still refreshes the timestamp because the other channel
         // is usable.
-        if !(bean_fault.has_fault() && env_fault.has_fault()) {
+        if bean_clean || env_clean {
             self.last_temp_read = Some(current_time);
         }
 
         // Only check overtemp against valid sensors (ignore faulted ones).
         // A faulted channel did not overwrite status.*_temp above, so this
         // gate is only re-tested on a freshly-written clean reading.
-        if !bean_fault.has_fault() && status.bean_temp >= OVERTEMP_THRESHOLD {
+        if bean_clean && status.bean_temp >= OVERTEMP_THRESHOLD {
             return Err(RoasterError::TemperatureOutOfRange {
                 source: Some("overtemp_detected"),
             });
         }
-        if !env_fault.has_fault() && status.env_temp >= ET_OVERTEMP_THRESHOLD {
+        if env_clean && status.env_temp >= ET_OVERTEMP_THRESHOLD {
             return Err(RoasterError::TemperatureOutOfRange {
                 source: Some("overtemp_detected"),
             });
@@ -533,6 +564,26 @@ mod tests {
 
         assert_eq!(status.bean_temp, 150.0 + BT_THERMOCOUPLE_OFFSET);
         assert_eq!(status.env_temp, 120.0 + ET_THERMOCOUPLE_OFFSET);
+    }
+
+    #[test]
+    fn t6_bt_spike_holds_bt_but_still_updates_et() {
+        let hub = SensorConversionHub::new();
+        let mut ctrl = SensorController::new(hub);
+        let mut status = make_status();
+        let fault = SensorFault::default();
+        let now = embassy_time::Instant::now();
+
+        ctrl.update_temperatures(150.0, 160.0, fault, fault, now, &mut status)
+            .expect("normal read");
+        // One BT spike above MAX_VALID_TEMP (350 °C): BT held, ET updated.
+        let r = ctrl.update_temperatures(400.0, 170.0, fault, fault, now, &mut status);
+        assert!(r.is_ok(), "a single spike must not abort: {:?}", r);
+        assert_eq!(status.bean_temp, 150.0, "BT must hold its last valid value");
+        assert_eq!(status.env_temp, 170.0, "ET must still be updated (T6)");
+        // A second consecutive spike still aborts (S3 rule unchanged).
+        let r2 = ctrl.update_temperatures(400.0, 171.0, fault, fault, now, &mut status);
+        assert!(r2.is_err());
     }
 
     #[test]

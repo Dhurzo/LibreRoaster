@@ -126,6 +126,11 @@ pub struct RoasterControl {
     /// CHARGE/DROP markers and the RoR-follow generator (`batch.rs`).
     batch: BatchState,
     preheat_target: Option<f32>,
+    /// Last setpoint received from the host via `PID;SV` (°C, already capped).
+    /// Stored even while the firmware PID is OFF (TC4 semantics: `PID;SV`
+    /// only records the setpoint). `PID;ON` / `START` without a profile use
+    /// it as the initial target.
+    host_sv: Option<f32>,
     /// CORE-6: probe-stuck detector (`probe_stuck.rs`). A hard thermocouple
     /// short reads a flat, VALID ~0 °C. Firmware PID latches at
     /// `PROBE_STUCK_TIMEOUT_SECS`; manual / Artisan software PID is
@@ -202,6 +207,7 @@ impl RoasterControl {
             fan_profile: None,
             batch: BatchState::default(),
             preheat_target: None,
+            host_sv: None,
             probe_stuck: ProbeStuckDetector::default(),
             cooling_active: false,
             dump_pending: heapless::Deque::new(),
@@ -923,11 +929,13 @@ impl RoasterControl {
         ) {
             self.status.charge_detected = true;
             info!("#CHARGE detected — BT dropped {:.1}°C", drop);
-            // H5: the `#CHARGE` wire line is only useful to a host that opted
-            // into spontaneous `#` traffic — an unsolicited line in Artisan's
-            // 0.5 s READ window costs a `-1` sample. Detection itself always
-            // runs; only the wire copy is gated.
-            if self.dispatch.is_streaming(&self.status) {
+            // T7 (audit 2026-12-09): the `#CHARGE` wire line is only useful
+            // to a host that opted into spontaneous `#` traffic with
+            // `STREAM;ON` — an unsolicited line in Artisan's 0.5 s READ window
+            // costs a `-1` sample, and `is_streaming()` is also true in plain
+            // Artisan manual mode. Detection itself always runs; only the
+            // wire copy is gated.
+            if self.dispatch.get_output_manager().is_continuous_enabled() {
                 let output_channel =
                     crate::application::service_container::ServiceContainer::get_output_channel();
                 let mut charge_msg = heapless::String::<
@@ -1021,7 +1029,7 @@ impl RoasterControl {
             {
                 // Sensor reads take ~210 ms (MAX31856 conversion) per
                 // control-loop tick (~310 ms total). Skip PID if data is stale to avoid computing on old readings.
-                let is_stale = if let Some(last_read) = self.sensor.last_temp_read() {
+                let timestamp_stale = if let Some(last_read) = self.sensor.last_temp_read() {
                     current_time.saturating_duration_since(last_read) > Duration::from_millis(500)
                 // > TEMPERATURE_READ_INTERVAL_MS * 2 + margin
                 } else {
@@ -1033,6 +1041,10 @@ impl RoasterControl {
                     warn!("PID enabled but no sensor read yet — treating as stale");
                     true
                 };
+                // T4: a faulted PV channel is held, not fresh — hold the
+                // output instead of running the PID on a frozen value.
+                let is_stale =
+                    timestamp_stale || self.sensor.pv_channel_faulted(self.status.pid_channel);
 
                 if is_stale {
                     debug!(
@@ -1555,7 +1567,9 @@ impl RoasterControl {
             let target = if matches!(self.state, RoasterState::Preheating) {
                 self.preheat_target.unwrap_or(DEFAULT_TARGET_TEMP)
             } else {
-                DEFAULT_TARGET_TEMP
+                // T1: a setpoint sent with `PID;SV` while the PID was off is
+                // the operator's chosen target (Artisan's `PID;ON` carries none).
+                self.host_sv.unwrap_or(DEFAULT_TARGET_TEMP)
             };
             self.profile_start_time = Some(now);
             // N11: cap before the first PID cycle, not one cycle later.

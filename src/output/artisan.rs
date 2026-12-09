@@ -103,23 +103,31 @@ impl ArtisanFormatter {
         buf
     }
 
-    /// Format a TC4 READ response: AMB,ET,BT,CHAN3,CHAN4 plus PID fields.
-    /// Channels 3 and 4 are always `0.0` here (byte contract of `CHAN;1200`).
+    /// Format a TC4 READ response: AMB,ET,BT plus the fixed tail
+    /// HEATER,FAN,SV (6 fields). SV is `0.0` while the PID is off.
+    /// Use `format_read_response_with_extras` for the 8-field layout with
+    /// CHAN3/CHAN4 (byte contract of `CHAN;..34`).
     pub fn format_read_response_full(status: &SystemStatus) -> HeaplessString<REPORT_BUFFER_SIZE> {
         Self::format_read_response_with_extras(status, None)
     }
 
-    /// DIFF E2: like `format_read_response_full`, but fills the CHAN3/CHAN4
-    /// slots with `extras` when Artisan asked for them (`CHAN;1234`, i.e. the
-    /// `+ArduinoTC4_34` extra device). `None` produces byte-identical output
-    /// to `format_read_response_full`.
+    /// DIFF E2: like `format_read_response_full`, but inserts the CHAN3/CHAN4
+    /// fields after BT when Artisan asked for them (`CHAN;..34`, i.e. the
+    /// `+ArduinoTC4_34` extra device): AMB,ET,BT,CH3,CH4,HEATER,FAN,SV
+    /// (8 fields). `None` produces byte-identical output to
+    /// `format_read_response_full` (6 fields).
     pub fn format_read_response_with_extras(
         status: &SystemStatus,
         extras: Option<ExtraChannels>,
     ) -> HeaplessString<REPORT_BUFFER_SIZE> {
-        // `ambient_temp` is the cold-junction temperature in °C (not converted to °F).
-        // Emit the raw CJ mean so AMB tracks ambient in both scales (H13).
-        let amb = Self::normalize_read_value(status.ambient_temp);
+        // T9 (audit 2026-12-09): AMB is a temperature like ET/BT — Artisan can
+        // map it onto T1/T2/extra channels in its display units, so convert it
+        // too (reverses the H13 "always °C" choice for READ only).
+        let amb = Self::normalize_read_value(
+            status
+                .temperature_settings
+                .convert_to_display(status.ambient_temp),
+        );
         let et = Self::normalize_read_value(
             status
                 .temperature_settings
@@ -130,65 +138,32 @@ impl ArtisanFormatter {
                 .temperature_settings
                 .convert_to_display(status.bean_temp),
         );
-        // TC4 standard format: AMBIENT,ET,BT,CHAN3,CHAN4
-        // When PID is ON (TC4 PID mode), Artisan expects 3 extra fields:
-        //   res[5] = Heater duty %, res[6] = Fan duty %, res[7] = SV (setpoint temp)
-        // Heater/fan are percentages (0-100), NOT temperatures — never convert to °F.
+        // T3 (audit 2026-12-09): TC4 layout — only the ACTIVE channels, then a
+        // fixed tail HEATER,FAN,SV. Artisan reads heater/fan at res[3..4] and
+        // SV at res[5] unless `+ArduinoTC4_34` is configured (then res[5..7]).
+        // Heater/fan are percentages — never convert them to °F.
         let mut buf = HeaplessString::<REPORT_BUFFER_SIZE>::new();
-        if status.pid_enabled {
-            let heater = Self::normalize_read_value(status.ssr_output);
-            let fan = Self::normalize_read_value(status.fan_output);
-            let sv = Self::normalize_read_value(
+        let _ = core::write!(&mut buf, "{:.1},{:.1},{:.1}", amb, et, bt);
+        if let Some(x) = extras {
+            let _ = core::write!(
+                &mut buf,
+                ",{:.1},{:.1}",
+                Self::normalize_read_value(x.ch3),
+                Self::normalize_read_value(x.ch4),
+            );
+        }
+        let heater = Self::normalize_read_value(status.ssr_output);
+        let fan = Self::normalize_read_value(status.fan_output);
+        let sv = if status.pid_enabled {
+            Self::normalize_read_value(
                 status
                     .temperature_settings
                     .convert_to_display(status.target_temp),
-            );
-            match extras {
-                None => {
-                    let _ = core::write!(
-                        &mut buf,
-                        "{:.1},{:.1},{:.1},0.0,0.0,{:.1},{:.1},{:.1}",
-                        amb,
-                        et,
-                        bt,
-                        heater,
-                        fan,
-                        sv,
-                    );
-                }
-                Some(x) => {
-                    let _ = core::write!(
-                        &mut buf,
-                        "{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}",
-                        amb,
-                        et,
-                        bt,
-                        Self::normalize_read_value(x.ch3),
-                        Self::normalize_read_value(x.ch4),
-                        heater,
-                        fan,
-                        sv,
-                    );
-                }
-            }
+            )
         } else {
-            match extras {
-                None => {
-                    let _ = core::write!(&mut buf, "{:.1},{:.1},{:.1},0.0,0.0", amb, et, bt,);
-                }
-                Some(x) => {
-                    let _ = core::write!(
-                        &mut buf,
-                        "{:.1},{:.1},{:.1},{:.1},{:.1}",
-                        amb,
-                        et,
-                        bt,
-                        Self::normalize_read_value(x.ch3),
-                        Self::normalize_read_value(x.ch4),
-                    );
-                }
-            }
-        }
+            0.0
+        };
+        let _ = core::write!(&mut buf, ",{:.1},{:.1},{:.1}", heater, fan, sv);
         buf
     }
 
@@ -916,8 +891,8 @@ mod tests {
         let parts: Vec<&str> = response.split(',').collect();
         assert_eq!(
             parts.len(),
-            5,
-            "TC4 READ must have exactly 5 values (AMB,ET,BT,CHAN3,CHAN4)"
+            6,
+            "TC4 READ must have exactly 6 values (AMB,ET,BT,HEATER,FAN,SV)"
         );
     }
 
@@ -928,33 +903,33 @@ mod tests {
         status.bean_temp = 155.7;
         status.ambient_temp = 25.0;
 
-        // Test Celsius (default) — TC4 order: AMB,ET,BT,0,0
+        // Test Celsius (default) — TC4 order: AMB,ET,BT,HEATER,FAN,SV
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
-        assert_eq!(parts.len(), 5);
+        assert_eq!(parts.len(), 6);
         assert_eq!(
             parts[0], "25.0",
             "AMB should be ambient_temp (first per TC4)"
         );
         assert_eq!(parts[1], "125.5", "ET should be env_temp (second per TC4)");
         assert_eq!(parts[2], "155.7", "BT should be bean_temp (third per TC4)");
-        assert_eq!(parts[3], "0.0", "CHAN3 placeholder");
-        assert_eq!(parts[4], "0.0", "CHAN4 placeholder");
+        assert_eq!(parts[3], "75.0", "HEATER (ssr_output)");
+        assert_eq!(parts[4], "50.0", "FAN (fan_output)");
+        assert_eq!(parts[5], "0.0", "SV is 0.0 while the PID is off");
 
-        // Test Fahrenheit conversion: ET/BT convert to °F; AMB stays raw.
-        // `ambient_temp` is the cold-junction temperature in °C (not converted to °F),
-        // so AMB is emitted raw in both scales.
+        // Test Fahrenheit conversion: ET/BT/AMB convert to °F (T9).
         status
             .temperature_settings
             .set_scale(TemperatureScale::Fahrenheit);
         let response_f = ArtisanFormatter::format_read_response_full(&status);
         let parts_f: Vec<&str> = response_f.split(',').collect();
         // 25.0°C = 77.0°F, 125.5°C = 257.9°F, 155.7°C = 312.3°F
-        assert_eq!(parts_f[0], "25.0", "AMB emitted raw, not °F-converted");
+        assert_eq!(parts_f[0], "77.0", "AMB converted to °F (T9)");
         assert_eq!(parts_f[1], "257.9", "ET converted to Fahrenheit");
         assert_eq!(parts_f[2], "312.3", "BT converted to Fahrenheit");
-        assert_eq!(parts_f[3], "0.0", "CHAN3 unchanged");
-        assert_eq!(parts_f[4], "0.0", "CHAN4 unchanged");
+        assert_eq!(parts_f[3], "75.0", "HEATER unchanged");
+        assert_eq!(parts_f[4], "50.0", "FAN unchanged");
+        assert_eq!(parts_f[5], "0.0", "SV stays 0.0 while the PID is off");
     }
 
     #[test]
@@ -964,12 +939,13 @@ mod tests {
 
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
-        assert_eq!(parts.len(), 5);
+        assert_eq!(parts.len(), 6);
         assert_eq!(parts[0], "0.0", "AMB default");
         assert_eq!(parts[1], "120.3", "ET valid");
         assert_eq!(parts[2], "0.0", "BT normalized from -inf");
-        assert_eq!(parts[3], "0.0");
-        assert_eq!(parts[4], "0.0");
+        assert_eq!(parts[3], "75.0", "HEATER");
+        assert_eq!(parts[4], "50.0", "FAN");
+        assert_eq!(parts[5], "0.0", "SV (PID off)");
     }
 
     #[test]
@@ -977,16 +953,16 @@ mod tests {
         let status = create_test_status();
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
-        assert_eq!(parts.len(), 5);
+        assert_eq!(parts.len(), 6);
         assert_eq!(parts[0], "0.0", "AMB shows one decimal");
         assert_eq!(parts[1], "120.3", "ET shows one decimal");
         assert_eq!(parts[2], "150.5", "BT shows one decimal");
     }
 
-    // ── TC4 READ with PID data (8-value format) ──────────────────
+    // ── TC4 READ with PID data (6-value format, no extras) ──────────
 
     #[test]
-    fn test_read_response_pid_disabled_5_values() {
+    fn test_read_response_pid_disabled_6_values() {
         let mut status = create_test_status();
         // pid_enabled is false by default in create_test_status
         status.bean_temp = 155.7;
@@ -995,11 +971,15 @@ mod tests {
 
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
-        assert_eq!(parts.len(), 5, "PID off → 5 values (AMB,ET,BT,CHAN3,CHAN4)");
+        assert_eq!(
+            parts.len(),
+            6,
+            "PID off → 6 values (AMB,ET,BT,HEATER,FAN,SV)"
+        );
     }
 
     #[test]
-    fn test_read_response_pid_enabled_8_values() {
+    fn test_read_response_pid_enabled_6_values() {
         let mut status = create_test_status();
         status.pid_enabled = true;
         status.bean_temp = 155.7;
@@ -1012,8 +992,8 @@ mod tests {
         let parts: Vec<&str> = response.split(',').collect();
         assert_eq!(
             parts.len(),
-            8,
-            "PID on → 8 values (AMB,ET,BT,CHAN3,CHAN4,heater,fan,SV)"
+            6,
+            "PID on, no extras → 6 values (AMB,ET,BT,heater,fan,SV)"
         );
     }
 
@@ -1029,15 +1009,13 @@ mod tests {
 
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
-        assert_eq!(parts.len(), 8);
+        assert_eq!(parts.len(), 6);
         assert_eq!(parts[0], "0.0", "AMB");
         assert_eq!(parts[1], "125.5", "ET");
         assert_eq!(parts[2], "155.7", "BT");
-        assert_eq!(parts[3], "0.0", "CHAN3");
-        assert_eq!(parts[4], "0.0", "CHAN4");
-        assert_eq!(parts[5], "75.0", "Heater % (TC4 res[5])");
-        assert_eq!(parts[6], "50.0", "Fan % (TC4 res[6])");
-        assert_eq!(parts[7], "200.0", "SV setpoint (TC4 res[7])");
+        assert_eq!(parts[3], "75.0", "Heater % (TC4 res[3])");
+        assert_eq!(parts[4], "50.0", "Fan % (TC4 res[4])");
+        assert_eq!(parts[5], "200.0", "SV setpoint (TC4 res[5])");
     }
 
     #[test]
@@ -1055,14 +1033,70 @@ mod tests {
 
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
-        assert_eq!(parts.len(), 8);
+        assert_eq!(parts.len(), 6);
         // Temperatures converted: 125.5°C=257.9°F, 155.7°C=312.3°F, 200°C=392.0°F
         assert_eq!(parts[1], "257.9", "ET converted to °F");
         assert_eq!(parts[2], "312.3", "BT converted to °F");
-        assert_eq!(parts[7], "392.0", "SV converted to °F");
+        assert_eq!(parts[5], "392.0", "SV converted to °F");
         // Heater/fan are percentages — NOT converted
-        assert_eq!(parts[5], "75.0", "Heater % must not be converted");
-        assert_eq!(parts[6], "50.0", "Fan % must not be converted");
+        assert_eq!(parts[3], "75.0", "Heater % must not be converted");
+        assert_eq!(parts[4], "50.0", "Fan % must not be converted");
+    }
+
+    // ── T3 + T9 (audit 2026-12-09): TC4 layout + ambient in display units ──
+
+    #[test]
+    fn t3_read_pid_off_no_extras_has_6_fields_with_tail() {
+        let mut status = create_test_status();
+        // pid_enabled = false; ssr_output = 75.0, fan_output = 50.0.
+        let response = ArtisanFormatter::format_read_response_full(&status);
+        let parts: Vec<&str> = response.split(',').collect();
+        assert_eq!(parts.len(), 6);
+        assert_eq!(parts[3], "75.0", "res[3] is the heater, not a CH3 gap");
+        assert_eq!(parts[4], "50.0", "res[4] is the fan, not a CH4 gap");
+        assert_eq!(parts[5], "0.0", "SV is 0.0 while the PID is off");
+    }
+
+    #[test]
+    fn t3_read_pid_on_no_extras_carries_sv_at_index_5() {
+        let mut status = create_test_status();
+        status.pid_enabled = true;
+        status.target_temp = 187.5;
+        let response = ArtisanFormatter::format_read_response_full(&status);
+        let parts: Vec<&str> = response.split(',').collect();
+        assert_eq!(parts.len(), 6);
+        assert_eq!(parts[5], "187.5", "SV at res[5] when the PID is on");
+    }
+
+    #[test]
+    fn t3_read_with_extras_has_8_fields_and_moves_tail() {
+        let mut status = create_test_status();
+        status.pid_enabled = true;
+        status.target_temp = 200.0;
+        let extras = Some(ExtraChannels {
+            ch3: 42.3,
+            ch4: -1.8,
+        });
+        let response = ArtisanFormatter::format_read_response_with_extras(&status, extras);
+        let parts: Vec<&str> = response.split(',').collect();
+        assert_eq!(parts.len(), 8);
+        assert_eq!(parts[3], "42.3", "CH3 at res[3]");
+        assert_eq!(parts[4], "-1.8", "CH4 at res[4]");
+        assert_eq!(parts[5], "75.0", "heater at res[5]");
+        assert_eq!(parts[6], "50.0", "fan at res[6]");
+        assert_eq!(parts[7], "200.0", "SV at res[7]");
+    }
+
+    #[test]
+    fn t9_read_ambient_uses_display_units() {
+        let mut status = create_test_status();
+        status.ambient_temp = 25.0;
+        status
+            .temperature_settings
+            .set_scale(TemperatureScale::Fahrenheit);
+        let response = ArtisanFormatter::format_read_response_full(&status);
+        let parts: Vec<&str> = response.split(',').collect();
+        assert_eq!(parts[0], "77.0", "25 °C ambient → 77.0 °F in READ (T9)");
     }
 
     #[test]
