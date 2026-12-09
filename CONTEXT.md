@@ -13,7 +13,7 @@ CDC or UART.
 **Core value proposition:** Artisan owns the roast session; LibreRoaster owns the device-side
 control loop, telemetry, and safety interlocks.
 
-**Current milestone:** v0.0.1 Alpha on `develop`. Firmware compiles, flashes, and boots on
+**Current milestone:** v0.0.2-alpha on `develop`. Firmware compiles, flashes, and boots on
 ESP32-C3 hardware; USB CDC answers Artisan `READ` with TC4-formatted readings. Real thermocouple
 reads, physical Artisan connectivity, and full hardware integration remain pending.
 

@@ -188,7 +188,7 @@ fn main() -> ! {
     #[cfg(all(not(feature = "instrumentation"), not(feature = "uart0-logs")))]
     esp_println::logger::init_logger(log::LevelFilter::Off);
 
-    info!("LibreRoaster v0.0.1 Alpha starting...");
+    info!("LibreRoaster v0.0.2-alpha starting...");
 
     let init_peripherals = InitPeripherals {
         ledc: peripherals.LEDC,

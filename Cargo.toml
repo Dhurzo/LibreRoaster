@@ -2,7 +2,7 @@
 edition      = "2021"
 name         = "libreroaster"
 rust-version = "1.95"
-version      = "0.0.1-alpha"
+version      = "0.0.2-alpha"
 description  = "OpenSource Coffee Bean Roaster compatible with Artisan+"
 authors      = ["Juan Ángel López"]
 license      = "Apache-2.0"
