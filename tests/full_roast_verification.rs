@@ -272,6 +272,9 @@ fn s1_preheat_reaches_target_and_holds() {
 fn s1b_charge_dip_detected_and_notified() {
     let _guard = acquire_lock();
     let mut ctrl = build_control();
+    // T7 (audit 2026-12-09): `#CHARGE` is only sent after `STREAM;ON`.
+    ctrl.process_artisan_command(ArtisanCommand::SetStreaming(true))
+        .expect("STREAM;ON");
     let t0 = Instant::now();
 
     ctrl.process_artisan_command(ArtisanCommand::StartRoast)
@@ -302,6 +305,39 @@ fn s1b_charge_dip_detected_and_notified() {
     assert!(
         drain_charge_notifications(),
         "#CHARGE notification must be emitted to the output channel"
+    );
+    assert!(!ctrl.safety().is_emergency_active());
+}
+
+#[test]
+fn t7_no_charge_line_without_stream_on() {
+    let _guard = acquire_lock();
+    let mut ctrl = build_control();
+    // T7 (audit 2026-12-09): same dip as s1b but WITHOUT `STREAM;ON` — the
+    // charge must still be detected, yet no `#CHARGE` line may reach the
+    // output channel (it would cost Artisan a READ sample).
+    let t0 = Instant::now();
+
+    ctrl.process_artisan_command(ArtisanCommand::StartRoast)
+        .expect("start");
+
+    // Pre-charge: drain any stale #CHARGE from other (parallel) tests.
+    drain_charge_notifications();
+
+    // 20 ticks: dip 150 → 143 (10 ticks) + a few rising ticks.
+    for i in 0..20u64 {
+        let t = tick_time(t0, i);
+        let bt = roast_bt(i);
+        tick_at(&mut ctrl, bt, bt + 15.0, t).expect("charge dip must not trip safety");
+    }
+
+    assert!(
+        ctrl.get_status().charge_detected,
+        "charge detection itself must be unaffected by the wire gate"
+    );
+    assert!(
+        !drain_charge_notifications(),
+        "no #CHARGE wire line without STREAM;ON (T7)"
     );
     assert!(!ctrl.safety().is_emergency_active());
 }
@@ -714,6 +750,9 @@ fn light_roast_software_pid_full_flow() {
 fn light_roast_firmware_pid_full_flow() {
     let _guard = acquire_lock();
     let mut ctrl = build_control();
+    // T7 (audit 2026-12-09): `#CHARGE` is only sent after `STREAM;ON`.
+    ctrl.process_artisan_command(ArtisanCommand::SetStreaming(true))
+        .expect("STREAM;ON");
     let t0 = Instant::now();
 
     // Legacy TC4 PID path: PID;ON (=START) then PID;SV;200.

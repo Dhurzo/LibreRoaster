@@ -929,11 +929,13 @@ impl RoasterControl {
         ) {
             self.status.charge_detected = true;
             info!("#CHARGE detected — BT dropped {:.1}°C", drop);
-            // H5: the `#CHARGE` wire line is only useful to a host that opted
-            // into spontaneous `#` traffic — an unsolicited line in Artisan's
-            // 0.5 s READ window costs a `-1` sample. Detection itself always
-            // runs; only the wire copy is gated.
-            if self.dispatch.is_streaming(&self.status) {
+            // T7 (audit 2026-12-09): the `#CHARGE` wire line is only useful
+            // to a host that opted into spontaneous `#` traffic with
+            // `STREAM;ON` — an unsolicited line in Artisan's 0.5 s READ window
+            // costs a `-1` sample, and `is_streaming()` is also true in plain
+            // Artisan manual mode. Detection itself always runs; only the
+            // wire copy is gated.
+            if self.dispatch.get_output_manager().is_continuous_enabled() {
                 let output_channel =
                     crate::application::service_container::ServiceContainer::get_output_channel();
                 let mut charge_msg = heapless::String::<
