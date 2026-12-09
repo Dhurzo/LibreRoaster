@@ -1,11 +1,13 @@
 # Control Core — Structure and Rules
 
-`RoasterControl` (`src/control/roaster_control.rs`) is still the single object that turns protocol intent into hardware behaviour. Three parts of it live in small pure modules, with unit tests, instead of being spread through the 2,700-line file — alongside the older pure helpers (`ror_follow.rs`, `autotune.rs`).
+`RoasterControl` (`src/control/roaster_control/mod.rs`) is still the single object that turns protocol intent into hardware behaviour. Three parts of it live in small pure modules, with unit tests, instead of being spread through the control facade — alongside the older pure helpers (`ror_follow.rs`, `autotune.rs`). The Artisan wire-command gate and the per-command handlers are split out into `roaster_control/artisan_handlers.rs` (a second `impl` block; P2-7), so the facade keeps the tick loop, the safety latches and the PID/manual internals.
 
 ## Module map
 
 ```
-src/control/roaster_control.rs   RoasterControl — tick loop, command handlers, the ONLY hardware writer
+src/control/roaster_control/mod.rs   RoasterControl — tick loop, safety latches, the ONLY hardware writer
+  ├─ artisan_handlers.rs  the Artisan wire-command gate + per-command handlers
+  │                        (second impl block; latch whitelist per PROTOCOL.md §11)
   ├─ mode.rs         ControlMode   — who drives the heater, derived from the stored flags (pure)
   ├─ batch.rs        BatchState    — one batch of beans: charge detection, CHARGE/DROP markers,
   │                                  batch weight, RoR-follow generator (pure)

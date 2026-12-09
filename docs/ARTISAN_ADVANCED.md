@@ -78,6 +78,52 @@ A test that ends without gains prints `ERR tune_<reason>` (`bad_base_duty`, `bad
 `:tune_cooling_active`, `:fault_condition_active` while latched). Changing the PID channel
 (`PID;CHAN;1` ↔ `PID;CHAN;2`) unlocks tuned gains; re-sending the same channel does not.
 
+### TUNE pre-flight checklist
+
+The test runs with the heater energised, so verify every gate before pressing `TUNE;<step>` —
+each item maps to a firmware refusal or abort, not to advice (constants in `autotune.rs`):
+
+**State gates** (a refusal prints `ERR handler_failed …:<token>`)
+
+- [ ] `STATUS` shows `FaultFlag == 0` — a latched device refuses with
+      `fault_condition_active`; recover first with `PID;OFF` (PROTOCOL.md §11).
+- [ ] Manual mode is active (the heater was taken over with `OT1`) — otherwise
+      `tune_needs_manual_mode`; the firmware PID is not tunable.
+- [ ] The PID channel is BT (`PID;CHAN;2`, the `CHAN;1200` default) — on ET the refusal is
+      `tune_needs_bt_channel`: the step test identifies the BT plant.
+- [ ] No cooldown in progress (after a STOP the fan latch holds until BT < 60 °C) —
+      the refusal is `tune_cooling_active`.
+- [ ] BT ≥ 60 °C and < 230 °C — a cold probe refuses with `tune_probe_cold`; at or above
+      230 °C (`OVERTEMP_THRESHOLD` − 30 °C margin) the request is refused with
+      `tune_too_hot`, and a running test aborts itself at the same threshold.
+
+**Plant and duty** (a refusal prints `ERR tune_<code>` on the first tick)
+
+- [ ] Heater duty steady between 10 % and 80 % (`TUNE_MIN_BASE_DUTY` / `TUNE_MAX_BASE_DUTY`),
+      fan fixed — a varying fan invalidates the identified plant.
+- [ ] Step between 5 % and 40 % with base + step ≤ 100 — otherwise `tune_bad_step`;
+      a duty outside the base window is `tune_bad_base_duty`.
+- [ ] Batch state is representative: BT roughly 120–170 °C after the turning point, typical
+      load. An empty drum works but identifies a faster plant — starting point only.
+
+**During the run (~2–6 min: 60 s baseline, dead time, 60 s slope window; step phase capped
+at 300 s)**
+
+- [ ] Touch no slider or button — any non-monitoring/handshake command aborts with
+      `ERR tune_aborted` (so does a latch or losing manual mode); only `READ`, `STATUS`,
+      `CHAN`, `UNITS`, `FILT`, `STREAM`, `TUNE;STATUS` and `SIM;STATUS` pass through.
+- [ ] Watch for spontaneous `ERR tune_*` lines: `no_response` (BT non-finite, the baseline
+      drift unmeasurable, or the step phase past its 300 s cap) and `implausible` (gains
+      non-finite or Kp outside the 0.1–100 range — refused, never applied).
+
+**After the run**
+
+- [ ] Copy `#TUNE kp=… ki=… kd=…` into Artisan's PID dialog — results are RAM-only. On
+      success the gains are applied and locked (`locked=1`): Artisan's `PID;T` cannot
+      overwrite them.
+- [ ] Send `TUNE;UNLOCK` to accept Artisan's own gains again (a `PID;CHAN` switch also
+      unlocks); `TUNE;STATUS` reprints the result at any time.
+
 ---
 
 ## Related Documents

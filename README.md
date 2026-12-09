@@ -8,6 +8,9 @@
   <a href="https://github.com/Dhurzo/LibreRoaster/actions/workflows/ci.yml">
     <img src="https://github.com/Dhurzo/LibreRoaster/actions/workflows/ci.yml/badge.svg?branch=develop" alt="CI">
   </a>
+  <a href="https://github.com/Dhurzo/LibreRoaster/actions/workflows/simulation.yml">
+    <img src="https://github.com/Dhurzo/LibreRoaster/actions/workflows/simulation.yml/badge.svg?branch=develop" alt="Simulation">
+  </a>
   <a href="https://codecov.io/gh/Dhurzo/LibreRoaster">
     <img src="https://codecov.io/gh/Dhurzo/LibreRoaster/graph/badge.svg" alt="Code Coverage">
   </a>
