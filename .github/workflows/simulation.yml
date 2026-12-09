@@ -7,6 +7,13 @@ on:
     # rolling 30-day window, and a full manifest run costs roughly 6 minutes.
     - cron: '0 6 * * 1'
 
+# One run at a time per ref: a manual dispatch landing on top of the weekly
+# schedule would double-spend the Free-plan simulation budget and fight over
+# the same target/ cache.
+concurrency:
+  group: simulation-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -30,6 +37,9 @@ jobs:
       - name: Install espflash
         run: cargo install espflash --locked --version 4.3.0
 
+      # wokwi-cli stays unconditional: the custom MAX31856 chip wasm is not
+      # committed, so even the token-free build path needs it to compile the
+      # chip for the heat-sense scenarios.
       - name: Install wokwi-cli
         run: |
           curl -fsSL https://wokwi.com/ci/install.sh | sh -s -- 0.29.0
@@ -43,10 +53,19 @@ jobs:
         run: |
           if [ -z "${WOKWI_CLI_TOKEN}" ]; then
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::WOKWI_CLI_TOKEN is not configured; skipping Wokwi scenarios."
+            echo "::notice::WOKWI_CLI_TOKEN is not configured; skipping Wokwi scenario runs."
           else
             echo "available=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Without a token the scenario runs cannot execute, but the job must not
+      # degrade to a no-op: --build-only still builds every feature set and
+      # verifies the prepared images against the manifest — the token-free
+      # check the runner documents for ordinary CI. This keeps the weekly run
+      # meaningful on forks and after a token expires.
+      - name: Build scenario images (token-free verification)
+        if: steps.token.outputs.available != 'true'
+        run: ./scripts/sim-wokwi-check.sh --build-only
 
       - name: Run Wokwi scenarios
         if: steps.token.outputs.available == 'true'
@@ -54,7 +73,7 @@ jobs:
 
       - name: Upload Wokwi artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wokwi-simulation-${{ github.run_id }}
           path: target/wokwi/**

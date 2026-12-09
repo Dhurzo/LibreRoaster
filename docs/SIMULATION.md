@@ -409,8 +409,11 @@ CI coverage is split deliberately:
 - `.github/workflows/ci.yml` builds F3/F4/F5 and rejects incompatible feature
   combinations without needing a Wokwi token.
 - `.github/workflows/simulation.yml` runs the full manifest on manual dispatch
-  or weekly (Mondays 06:00 UTC) when `WOKWI_CLI_TOKEN` is configured;
-  otherwise it skips with a notice.
+  or weekly (Mondays 06:00 UTC) when `WOKWI_CLI_TOKEN` is configured; without
+  a token it still builds every scenario image with `--build-only` — the
+  token-free verification the runner documents for ordinary CI — and skips the
+  runs with a notice. A per-ref `concurrency` group stops two runs from
+  overlapping and double-spending the Free-plan budget.
 
 Local verification on 2026-10-26 passed F1-F4 (9/9) and the three F5
 scenarios individually (3/3) with Wokwi CLI 0.29.0 before the MAX31856
