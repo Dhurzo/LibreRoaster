@@ -126,6 +126,11 @@ pub struct RoasterControl {
     /// CHARGE/DROP markers and the RoR-follow generator (`batch.rs`).
     batch: BatchState,
     preheat_target: Option<f32>,
+    /// Last setpoint received from the host via `PID;SV` (°C, already capped).
+    /// Stored even while the firmware PID is OFF (TC4 semantics: `PID;SV`
+    /// only records the setpoint). `PID;ON` / `START` without a profile use
+    /// it as the initial target.
+    host_sv: Option<f32>,
     /// CORE-6: probe-stuck detector (`probe_stuck.rs`). A hard thermocouple
     /// short reads a flat, VALID ~0 °C. Firmware PID latches at
     /// `PROBE_STUCK_TIMEOUT_SECS`; manual / Artisan software PID is
@@ -202,6 +207,7 @@ impl RoasterControl {
             fan_profile: None,
             batch: BatchState::default(),
             preheat_target: None,
+            host_sv: None,
             probe_stuck: ProbeStuckDetector::default(),
             cooling_active: false,
             dump_pending: heapless::Deque::new(),
@@ -1555,7 +1561,9 @@ impl RoasterControl {
             let target = if matches!(self.state, RoasterState::Preheating) {
                 self.preheat_target.unwrap_or(DEFAULT_TARGET_TEMP)
             } else {
-                DEFAULT_TARGET_TEMP
+                // T1: a setpoint sent with `PID;SV` while the PID was off is
+                // the operator's chosen target (Artisan's `PID;ON` carries none).
+                self.host_sv.unwrap_or(DEFAULT_TARGET_TEMP)
             };
             self.profile_start_time = Some(now);
             // N11: cap before the first PID cycle, not one cycle later.

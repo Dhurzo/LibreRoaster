@@ -900,15 +900,16 @@ fn ror_guard_skipped_in_preheat_empty_drum() {
 
 #[test]
 fn start_after_pid_sv_in_idle_starts_roast() {
-    // `PID;SV` enables PID with state=Idle. The state-based gate must take
-    // the full handoff when the state is Idle, fixing `profile_start_time`
-    // so the temporal backstops activate.
+    // (T1, audit 2026-12-09) `PID;SV` in Idle only stores the setpoint; the
+    // state-based gate must take the full handoff when the state is Idle,
+    // fixing `profile_start_time` so the temporal backstops activate.
     let mut ctrl = make_control();
 
-    // Pre-condition: PID enabled from Idle, state remains Idle.
+    // Pre-condition (T1, audit 2026-12-09): PID;SV in Idle only stores the
+    // setpoint — PID stays off, state stays Idle.
     let r = ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0));
     assert!(r.is_ok());
-    assert!(ctrl.get_status().pid_enabled);
+    assert!(!ctrl.get_status().pid_enabled);
     assert_eq!(ctrl.get_state(), RoasterState::Idle);
 
     // START must now perform the handoff, not be ignored.
@@ -1351,15 +1352,19 @@ fn preheat_after_stop_requires_pid_off_recovery() {
 
 #[test]
 fn pid_sv_in_idle_energizes_with_ror_guard() {
-    // `PID;SV`/`SETTARGET` from Idle enables the PID (state stays Idle) and
-    // the heater heats toward the setpoint. The guard arms on
-    // (Idle && pid_enabled && heater_energized): BT climbing at 1.6 °C/s
-    // (hard band, > 1.0 °C/s) for 3 ticks → emergency shutdown.
+    // (T1, audit 2026-12-09) `PID;SV` from Idle only stores the setpoint;
+    // `PID;ON` enables the PID (state stays Idle) and the heater heats toward
+    // the setpoint. The guard arms on (Idle && pid_enabled && heater_energized):
+    // BT climbing at 1.6 °C/s (hard band, > 1.0 °C/s) for 3 ticks → emergency
+    // shutdown.
     let mut ctrl = make_control();
     let r = ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0));
     assert!(r.is_ok());
+    // T1 (audit 2026-12-09): PID;SV only stores the setpoint; PID;ON enables.
+    assert!(!ctrl.get_status().pid_enabled);
+    ctrl.process_artisan_command(ArtisanCommand::PidOn)
+        .expect("PID;ON");
     assert!(ctrl.get_status().pid_enabled);
-    assert_eq!(ctrl.get_state(), RoasterState::Idle);
 
     // Tick 0: seed a fresh reading; the PID (Kp=2, error=50) drives the
     // heater to saturation, so ssr_output must be > 0 afterwards.
@@ -1426,6 +1431,8 @@ fn probe_stuck_pid_mode_fires_after_flat_bt() {
     // ~0 °C — a VALID temperature with no MAX31856 fault bit).
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0));
+    // T1 (audit 2026-12-09): PID;SV only stores the setpoint; PID;ON enables.
+    let _ = ctrl.process_artisan_command(ArtisanCommand::PidOn);
     // High proportional gain with zero integral: BT far from the target
     // saturates the output, guaranteeing the arm-gate precondition.
     let _ = ctrl.process_artisan_command(ArtisanCommand::SetPidGain(300.0, 0.0, 0.0));
@@ -1540,6 +1547,8 @@ fn probe_stuck_does_not_fire_when_regulating_near_target() {
     // emergency.
     let mut ctrl = make_control();
     let _ = ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0));
+    // T1 (audit 2026-12-09): PID;SV only stores the setpoint; PID;ON enables.
+    let _ = ctrl.process_artisan_command(ArtisanCommand::PidOn);
     // High proportional gain with zero integral: the output is purely
     // proportional, so BT parked 0.2 °C under the target yields a
     // STEADY ≥ 50 % duty with a FLAT BT — the exact steady-state regime
@@ -1667,16 +1676,15 @@ fn preheat_during_active_roast_is_ignored() {
         "PREHEAT mid-roast must not degrade the FSM out of Heating"
     );
     // The roast must stay fully armed: PID still enabled toward the START
-    // target (DEFAULT_TARGET_TEMP when no profile was loaded — H12 only
-    // preserves a pre-set target when coming from Preheating), no fault
+    // target (the stored PID;SV setpoint when no profile was loaded — H12
+    // only preserves a pre-set target when coming from Preheating), no fault
     // raised, clock still anchored.
     let s = ctrl.get_status();
     assert!(s.pid_enabled, "PID must stay enabled after ignored PREHEAT");
     assert!(!s.fault_condition);
     assert_eq!(
-        s.target_temp,
-        crate::config::constants::DEFAULT_TARGET_TEMP,
-        "the roast target must be untouched (START anchored it to the default)"
+        s.target_temp, 200.0,
+        "the roast target must be untouched (T1: START anchored it to the stored PID;SV)"
     );
     assert!(
         ctrl.profile_start_time.is_some(),
@@ -2549,4 +2557,55 @@ fn guard_arming_table_idle_no_heat_all_off() {
     assert!(!arming.comms_idle);
     assert!(arming.time_budget.is_none());
     assert!(!arming.ror);
+}
+
+// ── T1 (audit 2026-12-09): PID;SV only records the setpoint when PID is off ──
+
+#[test]
+fn t1_pid_sv_while_idle_only_stores_setpoint() {
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0))
+        .expect("PID;SV");
+    let st = ctrl.get_status();
+    assert!(!st.pid_enabled, "PID;SV while idle must NOT enable the PID");
+    assert_eq!(ctrl.get_state(), RoasterState::Idle);
+    assert_eq!(st.target_temp, 200.0);
+}
+
+#[test]
+fn t1_pid_sv_in_manual_mode_stays_manual() {
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::SetHeater(30))
+        .expect("OT1 30");
+    ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0))
+        .expect("PID;SV");
+    let st = ctrl.get_status();
+    assert!(!st.pid_enabled, "PID;SV must not switch manual → PID");
+    assert!(st.artisan_control, "manual mode must be kept");
+}
+
+#[test]
+fn t1_pid_on_after_sv_uses_stored_setpoint() {
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(200.0))
+        .expect("PID;SV");
+    ctrl.process_artisan_command(ArtisanCommand::PidOn)
+        .expect("PID;ON");
+    let st = ctrl.get_status();
+    assert!(st.pid_enabled);
+    assert_eq!(
+        st.target_temp, 200.0,
+        "PID;ON must start from the stored SV"
+    );
+}
+
+#[test]
+fn t1_pid_sv_while_pid_on_moves_setpoint() {
+    let mut ctrl = make_control();
+    ctrl.process_artisan_command(ArtisanCommand::PidOn)
+        .expect("PID;ON");
+    ctrl.process_artisan_command(ArtisanCommand::SetTargetTemp(210.0))
+        .expect("PID;SV");
+    assert!(ctrl.get_status().pid_enabled);
+    assert_eq!(ctrl.get_status().target_temp, 210.0);
 }

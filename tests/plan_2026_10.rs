@@ -155,6 +155,8 @@ fn t2_et_channel_allows_higher_sv_and_recaps_on_switch_to_bt() {
     let mut s = Sim::new();
     assert!(s.cmd(ArtisanCommand::SetPidChannel(1)));
     assert!(s.cmd(ArtisanCommand::SetTargetTemp(280.0)));
+    // T1 (audit 2026-12-09): PID;SV only stores the setpoint; PID;ON enables.
+    assert!(s.cmd(ArtisanCommand::PidOn));
     assert_eq!(s.c.get_status().target_temp, 280.0);
     assert!(s.cmd(ArtisanCommand::SetPidChannel(2)));
     s.run(2.0, |_| 150.0, |_| 200.0);
