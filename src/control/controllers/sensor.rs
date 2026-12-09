@@ -228,6 +228,19 @@ impl SensorController {
         }
     }
 
+    /// T4 (audit 2026-12-09): true when the channel the PID consumes
+    /// (`pid_channel == 1` → ET, anything else → BT, mirroring the PV
+    /// selector in `RoasterControl::update_control`) did not deliver a clean
+    /// sample on the last read — its `status.*_temp` is a HELD value, so the
+    /// PID must not integrate against it.
+    pub fn pv_channel_faulted(&self, pid_channel: u8) -> bool {
+        if pid_channel == 1 {
+            self.consecutive_env_faults > 0 || self.consecutive_env_range_faults > 0
+        } else {
+            self.consecutive_bean_faults > 0 || self.consecutive_bean_range_faults > 0
+        }
+    }
+
     /// Validate, offset, and publish a fresh sample into `status`.
     ///
     /// Faulted channels hold their last valid value until debounced to NaN;

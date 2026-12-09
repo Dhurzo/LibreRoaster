@@ -1027,7 +1027,7 @@ impl RoasterControl {
             {
                 // Sensor reads take ~210 ms (MAX31856 conversion) per
                 // control-loop tick (~310 ms total). Skip PID if data is stale to avoid computing on old readings.
-                let is_stale = if let Some(last_read) = self.sensor.last_temp_read() {
+                let timestamp_stale = if let Some(last_read) = self.sensor.last_temp_read() {
                     current_time.saturating_duration_since(last_read) > Duration::from_millis(500)
                 // > TEMPERATURE_READ_INTERVAL_MS * 2 + margin
                 } else {
@@ -1039,6 +1039,10 @@ impl RoasterControl {
                     warn!("PID enabled but no sensor read yet — treating as stale");
                     true
                 };
+                // T4: a faulted PV channel is held, not fresh — hold the
+                // output instead of running the PID on a frozen value.
+                let is_stale =
+                    timestamp_stale || self.sensor.pv_channel_faulted(self.status.pid_channel);
 
                 if is_stale {
                     debug!(

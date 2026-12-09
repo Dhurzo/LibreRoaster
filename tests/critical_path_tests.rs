@@ -1225,3 +1225,46 @@ fn single_sensor_fault_does_not_latch_emergency() {
         "B7: a single fault must not set fault_condition (F4.11 debouncer protects it)"
     );
 }
+
+// ── T4 (audit 2026-12-09): faulted PV channel holds the output ──────────
+
+#[test]
+fn t4_faulted_pv_channel_holds_output_instead_of_running_pid() {
+    let _guard = acquire_lock();
+    let mut ctrl = build_control();
+    // Synthetic clock: one tick every 330 ms (the real control cadence).
+    let t0 = Instant::now();
+    let at = |i: u64| t0 + embassy_time::Duration::from_millis(330 * i);
+    ctrl.process_artisan_command(ArtisanCommand::StartRoast)
+        .expect("start");
+    // BT just under the 225 °C default target (small output), then a sudden
+    // drop: the PID asks for much more than the 50 %/s slew limiter lets
+    // through, so the APPLIED output (`ssr_output`) lags the PID's wish.
+    for i in 0..4u64 {
+        ctrl.status_mut().last_command_received_at_ms = at(i).as_millis();
+        tick_now_at(&mut ctrl, 224.0, 230.0, at(i));
+    }
+    for i in 4..6u64 {
+        ctrl.status_mut().last_command_received_at_ms = at(i).as_millis();
+        tick_now_at(&mut ctrl, 200.0, 230.0, at(i));
+    }
+    let held = ctrl.get_status().ssr_output;
+
+    use libreroaster::hardware::sensors::conversion::SensorFault;
+    let bt_fault = SensorFault {
+        fault_detected: true,
+        ..SensorFault::default()
+    };
+    let now = at(6);
+    ctrl.status_mut().last_command_received_at_ms = now.as_millis();
+    ctrl.update_temperatures_with_fault(200.0, 230.0, bt_fault, SensorFault::default(), now)
+        .expect("faulted read");
+    let _ = ctrl.update_control(now);
+
+    assert!(
+        (ctrl.get_status().mv - held).abs() < 1e-3,
+        "T4: with the PV channel faulted the PID must hold {} (got mv={})",
+        held,
+        ctrl.get_status().mv
+    );
+}
