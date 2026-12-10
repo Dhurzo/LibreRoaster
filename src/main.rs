@@ -128,6 +128,23 @@ async fn async_main_task(
     }
 }
 
+/// Sync-halt forever while feeding the RWDT in ≤100 ms chunks.
+///
+/// Feed every iteration so an operator can read the failure state instead
+/// of the ~2.2 s watchdog resetting the chip. Chunking matters: a single
+/// ROM `ets_delay_us` spin ≥ ~250 ms never returns on ESP32-C3, which
+/// would starve the watchdog and turn this observable halt into a reset
+/// loop.
+#[cfg(target_arch = "riscv32")]
+fn halt_and_feed_watchdog() -> ! {
+    loop {
+        for _ in 0..10 {
+            libreroaster::safety::watchdog::feed_hw_watchdog();
+            esp_hal::rom::ets_delay_us(100_000);
+        }
+    }
+}
+
 #[cfg(target_arch = "riscv32")]
 fn run_init_or_panic<T>(result: Result<T, InitError>) -> T {
     match result {
@@ -136,19 +153,9 @@ fn run_init_or_panic<T>(result: Result<T, InitError>) -> T {
             let error_msg = format_init_error(&e);
             log::error!("safe_shutdown: {} - halting", error_msg);
             // The RWDT is armed in init_hw_watchdog() (called before
-            // builder.build()). Feed every iteration so the operator can
-            // read the error blink pattern instead of the ~2.2 s watchdog
-            // resetting the chip. (Not yet armed if `init_hardware` itself
+            // builder.build()). (Not yet armed if `init_hardware` itself
             // failed — it is armed after hardware init.)
-            // Feed in ≤100 ms chunks: a single ROM `ets_delay_us` spin
-            // ≥ ~250 ms never returns on ESP32-C3, which would starve the
-            // watchdog and turn this observable halt into a reset loop.
-            loop {
-                for _ in 0..10 {
-                    libreroaster::safety::watchdog::feed_hw_watchdog();
-                    esp_hal::rom::ets_delay_us(100_000);
-                }
-            }
+            halt_and_feed_watchdog();
         }
     }
 }
@@ -261,14 +268,8 @@ fn main() -> ! {
                 log::error!("AppBuilder failed: {:?}", e);
                 // Keep the RWDT fed while we halt so the error stays
                 // observable instead of the watchdog resetting the system
-                // every ~2.2 s. Fed in ≤100 ms chunks: a single ROM
-                // `ets_delay_us` spin ≥ ~250 ms never returns on ESP32-C3.
-                loop {
-                    for _ in 0..10 {
-                        libreroaster::safety::watchdog::feed_hw_watchdog();
-                        esp_hal::rom::ets_delay_us(100_000);
-                    }
-                }
+                // every ~2.2 s.
+                halt_and_feed_watchdog();
             }
         }
     };
@@ -296,14 +297,7 @@ fn main() -> ! {
             Ok(token) => spawner.spawn(token),
             Err(e) => {
                 log::error!("failed to spawn main task: {:?}", e);
-                // Halt feeding the watchdog in ≤100 ms chunks (a single
-                // ROM `ets_delay_us` spin ≥ ~250 ms never returns).
-                loop {
-                    for _ in 0..10 {
-                        libreroaster::safety::watchdog::feed_hw_watchdog();
-                        esp_hal::rom::ets_delay_us(100_000);
-                    }
-                }
+                halt_and_feed_watchdog();
             }
         }
     })

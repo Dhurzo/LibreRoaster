@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn t3_read_pid_off_no_extras_has_6_fields_with_tail() {
-        let mut status = create_test_status();
+        let status = create_test_status();
         // pid_enabled = false; ssr_output = 75.0, fan_output = 50.0.
         let response = ArtisanFormatter::format_read_response_full(&status);
         let parts: Vec<&str> = response.split(',').collect();
