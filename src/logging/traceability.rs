@@ -517,7 +517,6 @@ mod tests {
     #[test]
     fn format_telemetry_includes_app_error_metadata() {
         let app_err = AppError::Temperature {
-            message: heapless::String::<128>::try_from("Test error").unwrap(),
             source: crate::error::TemperatureError::SensorFault,
         };
         let event = format_trace_telemetry(TraceId::from_u32(8), false, 0, true, Some(&app_err))

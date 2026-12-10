@@ -5,7 +5,6 @@
 //! `From` conversions from the lower-level `RoasterError`/driver errors.
 
 use crate::input::InputError;
-use crate::memory::ERROR_MSG_MAX_LEN;
 use core::fmt;
 #[cfg(feature = "std")]
 extern crate std;
@@ -15,10 +14,7 @@ use alloc::string::String;
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppError {
     /// Temperature subsystem failure (sensor read/range/fault).
-    Temperature {
-        message: heapless::String<ERROR_MSG_MAX_LEN>,
-        source: TemperatureError,
-    },
+    Temperature { source: TemperatureError },
 
     /// Control-loop / PID failure.
     Control { source: ControlError },
@@ -244,17 +240,9 @@ impl From<crate::control::RoasterError> for AppError {
     fn from(err: crate::control::RoasterError) -> Self {
         match err {
             crate::control::RoasterError::TemperatureOutOfRange { .. } => AppError::Temperature {
-                message: heapless::String::<ERROR_MSG_MAX_LEN>::try_from(
-                    "Temperature out of range",
-                )
-                .unwrap_or_default(),
                 source: TemperatureError::OutOfRange,
             },
             crate::control::RoasterError::SensorFault { .. } => AppError::Temperature {
-                message: heapless::String::<ERROR_MSG_MAX_LEN>::try_from(
-                    "Temperature sensor fault",
-                )
-                .unwrap_or_default(),
                 source: TemperatureError::SensorFault,
             },
             crate::control::RoasterError::InvalidState { .. } => AppError::Control {
@@ -333,7 +321,6 @@ mod tests {
     #[test]
     fn test_error_categorization() {
         let temp_err = AppError::Temperature {
-            message: heapless::String::<ERROR_MSG_MAX_LEN>::try_from("Test").unwrap_or_default(),
             source: TemperatureError::OutOfRange,
         };
         assert_eq!(temp_err.category(), "temperature");
@@ -355,7 +342,6 @@ mod tests {
     #[test]
     fn test_user_messages() {
         let err = AppError::Temperature {
-            message: heapless::String::<ERROR_MSG_MAX_LEN>::try_from("Test").unwrap_or_default(),
             source: TemperatureError::SensorFault,
         };
         assert_eq!(err.user_message(), "Temperature sensor malfunction");
@@ -406,7 +392,6 @@ mod tests {
     #[test]
     fn test_display_outputs_expected_tokens() {
         let err = AppError::Temperature {
-            message: heapless::String::<ERROR_MSG_MAX_LEN>::try_from("Test").unwrap_or_default(),
             source: TemperatureError::OutOfRange,
         };
         let repr = format!("{}", err);
