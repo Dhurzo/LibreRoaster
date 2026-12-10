@@ -1,281 +1,257 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1560" font-family="Helvetica, Arial, sans-serif">
-<rect width="1600" height="1560" fill="#f6f1e6"/>
-<text x="60" y="44" font-size="20" font-weight="700" fill="#0f172a">LibreRoaster — Wiring diagram (Fritzing style)</text>
-<text x="60" y="64" font-size="11" fill="#475569">ESP32-C3 coffee roaster · same pinout &amp; circuit as docs/pinout.svg</text>
-<rect x="1030" y="50" width="520" height="150" rx="10" fill="#fbf8f1" stroke="#e3d9c3" stroke-width="1.5"/>
-<text x="1045" y="72" font-size="9.5" fill="#334155"><tspan font-weight="700" fill="#0f172a">Color key</tspan></text>
-<text x="1045" y="88" font-size="9.5" fill="#334155">teal: SPI bus · dk-teal: chip select (CS)</text>
-<text x="1045" y="104" font-size="9.5" fill="#334155">amber: heat detect · orange: fan 25 kHz · red: SSR 5 Hz</text>
-<text x="1045" y="120" font-size="9.5" fill="#334155">blue: LED · violet: UART · gray: GPIO2 (unused)</text>
-<text x="1045" y="136" font-size="9.5" fill="#334155">red/black: power (3.3 V / GND) · thick: mains</text>
-<text x="1045" y="152" font-size="9.5" fill="#334155">SPI 1 MHz · mode 1 (CPOL=0, CPHA=1) · UART 115200</text>
-<text x="1045" y="168" font-size="9.5" fill="#334155">USB CDC (native USB) = alternative to UART</text>
-  <text x="1045" y="184" font-size="9.5" fill="#334155">fan chain: 1 kΩ series · 10 kΩ → 3.3 V · 100 kΩ weak pull-down</text>
-<text x="60" y="1532" font-size="10.5" fill="#b91c1c">⚠ GPIO9 strapping pin — 10 kΩ pull-up to 3.3 V keeps boot OK · ⚠ GPIO2 = VDD_SPI strap — do not connect anything</text>
-<text x="60" y="1548" font-size="10.5" fill="#b91c1c">⚠ SSR &amp; heater are MAINS — isolate, fuse, disconnect before wiring · 3.3 V logic only on GPIOs (max 3.6 V)</text>
-<rect x="90" y="180" width="310" height="1010" rx="10" fill="#1f2937" stroke="#0f172a" stroke-width="1.5"/>
-<rect x="180" y="150" width="120" height="30" rx="4" fill="#475569" stroke="#334155" stroke-width="1.5"/>
-<text x="240" y="169" text-anchor="middle" font-size="8.5" fill="#cbd5e1">USB-C</text>
-<rect x="130" y="300" width="180" height="150" rx="8" fill="#334155" stroke="#475569" stroke-width="1"/>
-<text x="150" y="215" font-size="15" font-weight="700" fill="#f8fafc">ESP32-C3</text>
-<text x="150" y="231" font-size="9" fill="#94a3b8">dev board — C3 (RISC-V)</text>
-<text x="150" y="480" font-size="8.5" fill="#94a3b8">USB CDC (native) — Artisan alt.</text>
-<rect x="398" y="189" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="196" text-anchor="end" font-size="9" fill="#f8fafc">GPIO1</text>
-<text x="384" y="209" text-anchor="end" font-size="7.5" fill="#94a3b8">heat det</text>
-<rect x="398" y="257" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="264" text-anchor="end" font-size="9" fill="#f8fafc">GPIO2</text>
-<text x="384" y="277" text-anchor="end" font-size="7.5" fill="#94a3b8">unused</text>
-<rect x="398" y="325" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="332" text-anchor="end" font-size="9" fill="#f8fafc">GPIO3</text>
-<text x="384" y="345" text-anchor="end" font-size="7.5" fill="#94a3b8">ET CS</text>
-<rect x="398" y="393" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="400" text-anchor="end" font-size="9" fill="#f8fafc">GPIO4</text>
-<text x="384" y="413" text-anchor="end" font-size="7.5" fill="#94a3b8">BT CS</text>
-<rect x="398" y="461" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="468" text-anchor="end" font-size="9" fill="#f8fafc">GPIO5</text>
-<text x="384" y="481" text-anchor="end" font-size="7.5" fill="#94a3b8">MISO</text>
-<rect x="398" y="529" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="536" text-anchor="end" font-size="9" fill="#f8fafc">GPIO6</text>
-<text x="384" y="549" text-anchor="end" font-size="7.5" fill="#94a3b8">SCLK</text>
-<rect x="398" y="597" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="604" text-anchor="end" font-size="9" fill="#f8fafc">GPIO7</text>
-<text x="384" y="617" text-anchor="end" font-size="7.5" fill="#94a3b8">MOSI</text>
-<rect x="398" y="665" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="672" text-anchor="end" font-size="9" fill="#f8fafc">GPIO8</text>
-<text x="384" y="685" text-anchor="end" font-size="7.5" fill="#94a3b8">LED</text>
-<rect x="398" y="733" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="740" text-anchor="end" font-size="9" fill="#f8fafc">GPIO9</text>
-<text x="384" y="753" text-anchor="end" font-size="7.5" fill="#94a3b8">fan PWM</text>
-<rect x="398" y="801" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="808" text-anchor="end" font-size="9" fill="#f8fafc">GPIO10</text>
-<text x="384" y="821" text-anchor="end" font-size="7.5" fill="#94a3b8">SSR</text>
-<rect x="398" y="869" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="876" text-anchor="end" font-size="9" fill="#f8fafc">GPIO20</text>
-<text x="384" y="889" text-anchor="end" font-size="7.5" fill="#94a3b8">UART RX</text>
-<rect x="398" y="937" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="944" text-anchor="end" font-size="9" fill="#f8fafc">GPIO21</text>
-<text x="384" y="957" text-anchor="end" font-size="7.5" fill="#94a3b8">UART TX</text>
-<rect x="398" y="1005" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="1012" text-anchor="end" font-size="9" fill="#f8fafc">3V3</text>
-<text x="384" y="1025" text-anchor="end" font-size="7.5" fill="#94a3b8">+3.3 V</text>
-<rect x="398" y="1073" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="1080" text-anchor="end" font-size="9" fill="#f8fafc">GND</text>
-<text x="384" y="1093" text-anchor="end" font-size="7.5" fill="#94a3b8">0 V</text>
-<rect x="398" y="1141" width="16" height="16" rx="3" fill="#eab308" stroke="#a16207" stroke-width="1"/>
-<text x="384" y="1148" text-anchor="end" font-size="9" fill="#f8fafc">5V</text>
-<text x="384" y="1161" text-anchor="end" font-size="7.5" fill="#94a3b8">+5 V USB</text>
-<g stroke-linecap="round" stroke-linejoin="round">
-<path d="M 414 197 H 470 V 225 H 1198" fill="none" stroke="#d97706" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 333 H 482 V 380 H 1051" fill="none" stroke="#0f766e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 401 H 494 V 690 H 536 M 548 690 H 984 M 996 690 H 1004 M 1016 690 H 1024 M 1036 690 H 1051" fill="none" stroke="#0f766e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 537 H 488 M 500 537 H 518 V 420 H 990" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 605 H 488 M 500 605 H 530 V 460 H 984 M 996 460 H 1010" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 469 H 488 M 500 469 H 506 V 500 H 512 M 524 500 H 524 M 536 500 H 984 M 996 500 H 1004 M 1016 500 H 1030" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 673 H 488 M 500 673 H 542 V 1360 H 572 M 584 1360 H 584 M 596 1360 H 596 M 608 1360 H 1056" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 741 H 536 M 548 741 H 554 V 1210 H 572 M 584 1210 H 584 M 596 1210 H 596 M 608 1210 H 1056" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 809 H 536 M 548 809 H 548 M 560 809 H 566 V 950 H 572 M 584 950 H 584 M 596 950 H 1056" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 877 H 536 M 548 877 H 548 M 560 877 H 560 M 572 877 H 578 V 1430 H 584 M 596 1430 H 596 M 608 1430 H 1451" fill="none" stroke="#7c3aed" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 945 H 536 M 548 945 H 548 M 560 945 H 560 M 572 945 H 572 M 584 945 H 590 V 1450 H 596 M 608 1450 H 1451" fill="none" stroke="#7c3aed" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 1149 H 536 M 548 1149 H 548 M 560 1149 H 572 M 584 1149 H 584 M 596 1149 H 602 V 1470 H 1451" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 1013 H 460" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 1081 H 460" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 414 265 H 460" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 990 420 V 730" fill="none" stroke="#0d9488" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1010 460 V 770" fill="none" stroke="#0d9488" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1030 500 V 810" fill="none" stroke="#0d9488" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 990 420 H 1055" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1010 460 H 1055" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1030 500 H 1055" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 990 730 H 1004 M 1016 730 H 1024 M 1036 730 H 1055" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1010 770 H 1024 M 1036 770 H 1055" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1030 810 H 1055" fill="none" stroke="#0d9488" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1202 260 H 1240" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1098 260 H 1055" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1098 225 V 300" fill="none" stroke="#d97706" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 4"/>
-<path d="M 1060 975 H 1025" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1480 960 V 1040 H 1130 V 1062" fill="none" stroke="#dc2626" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1480 990 V 1050 H 1300 V 1062" fill="none" stroke="#374151" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1100 570 V 600" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1160 570 V 600" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1100 880 V 910" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1160 880 V 910" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1056 1210 H 1090" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1090 1150 H 1214 M 1226 1150 H 1274 M 1286 1150 H 1290" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1290 1150 V 1125 H 1205 V 1130" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1290 1150 H 1310 V 1110" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1310 1110 H 1340" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1290 1150 V 1160 H 1280 V 1300" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1235 1135 H 1280 V 1160" fill="none" stroke="#0f172a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1220 1140 V 1170 H 1240 V 1310 H 1330 V 1285" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1330 1207 V 1160" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1330 1207 H 1390" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1390 1265 V 1285 H 1330" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1056 1360 H 1081" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1125 1360 H 1187" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1213 1380 V 1402" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1460 480 H 1502" fill="none" stroke="#eab308" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1460 510 H 1502" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1460 790 H 1502" fill="none" stroke="#eab308" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1460 820 H 1502" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M 1455 1490 H 1500" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-</g>
-<circle cx="990" cy="420" r="3.5" fill="#0d9488"/>
-<circle cx="1010" cy="460" r="3.5" fill="#0d9488"/>
-<circle cx="1030" cy="500" r="3.5" fill="#0d9488"/>
-<circle cx="990" cy="730" r="3.5" fill="#0d9488"/>
-<circle cx="1010" cy="770" r="3.5" fill="#0d9488"/>
-<circle cx="1030" cy="810" r="3.5" fill="#0d9488"/>
-<circle cx="1290" cy="1150" r="3.5" fill="#ea580c"/>
-<circle cx="1330" cy="1285" r="3.5" fill="#ea580c"/>
-<circle cx="1330" cy="1207" r="3.5" fill="#dc2626"/>
-<rect x="1080" y="1150" width="20" height="60" fill="#dcb98a" stroke="#a98a5f" stroke-width="1"/>
-<rect x="1080" y="1165" width="20" height="6" fill="#3f2d20"/>
-<rect x="1080" y="1180" width="20" height="6" fill="#3f2d20"/>
-<rect x="1080" y="1195" width="20" height="6" fill="#3f2d20"/>
-<rect x="1300" y="1110" width="20" height="40" fill="#dcb98a" stroke="#a98a5f" stroke-width="1"/>
-<rect x="1303" y="1110" width="4" height="40" fill="#3f2d20"/>
-<rect x="1309" y="1110" width="4" height="40" fill="#3f2d20"/>
-<rect x="1270" y="1180" width="20" height="40" fill="#dcb98a" stroke="#a98a5f" stroke-width="1"/>
-<rect x="1273" y="1180" width="4" height="40" fill="#3f2d20"/>
-<rect x="1279" y="1180" width="4" height="40" fill="#3f2d20"/>
-<text x="1112" y="1166" font-size="8.5" fill="#334155">1 kΩ</text>
-<text x="1305" y="1102" text-anchor="end" font-size="8.5" fill="#334155">10 kΩ → 3.3 V</text>
-<rect x="1190" y="1140" width="55" height="70" rx="3" fill="#1f2937" stroke="#0f172a" stroke-width="1.5"/>
-<rect x="1245" y="1145" width="16" height="60" fill="#cbd5e1" stroke="#94a3b8" stroke-width="1"/>
-<text x="1217" y="1178" text-anchor="middle" font-size="7.5" fill="#e2e8f0">N-MOSFET</text>
-<path d="M 1205 1130 V 1140" stroke="#94a3b8" stroke-width="2" fill="none"/>
-<text x="1205" y="1118" text-anchor="middle" font-size="7.5" fill="#334155">G</text>
-<path d="M 1220 1130 V 1140" stroke="#94a3b8" stroke-width="2" fill="none"/>
-<text x="1220" y="1118" text-anchor="middle" font-size="7.5" fill="#334155">D</text>
-<path d="M 1235 1130 V 1140" stroke="#94a3b8" stroke-width="2" fill="none"/>
-<text x="1235" y="1118" text-anchor="middle" font-size="7.5" fill="#334155">S</text>
-<circle cx="1330" cy="1245" r="38" fill="#cbd5e1" stroke="#334155" stroke-width="2.5"/>
-<ellipse cx="1330" cy="1232" rx="8" ry="14" fill="#64748b"/>
-<ellipse cx="1330" cy="1258" rx="8" ry="14" fill="#64748b"/>
-<ellipse cx="1312" cy="1245" rx="14" ry="8" fill="#64748b"/>
-<ellipse cx="1348" cy="1245" rx="14" ry="8" fill="#64748b"/>
-<circle cx="1330" cy="1245" r="6" fill="#334155"/>
-<text x="1265" y="1215" text-anchor="middle" font-size="9" fill="#334155">FAN</text>
-  <text x="1265" y="1230" text-anchor="middle" font-size="8.5" fill="#334155">25 kHz</text>
-<text x="1340" y="1170" font-size="8.5" fill="#b91c1c">+12 V ext.</text>
-<rect x="1390" y="1215" width="10" height="50" fill="#1f2937"/>
-<rect x="1390" y="1215" width="10" height="10" fill="#cbd5e1"/>
-<text x="1406" y="1242" font-size="8" fill="#334155">1N4007</text>
-<rect x="1085" y="1350" width="40" height="20" fill="#dcb98a" stroke="#a98a5f" stroke-width="1"/>
-<rect x="1090" y="1350" width="4" height="20" fill="#3f2d20"/>
-<rect x="1096" y="1350" width="4" height="20" fill="#3f2d20"/>
-<rect x="1102" y="1350" width="4" height="20" fill="#3f2d20"/>
-<path d="M 1187 1360 V 1384" stroke="#94a3b8" stroke-width="2" fill="none"/>
-<path d="M 1213 1360 V 1380" stroke="#94a3b8" stroke-width="2" fill="none"/>
-<circle cx="1200" cy="1360" r="13" fill="#ef4444" stroke="#b91c1c" stroke-width="1.5"/>
-<ellipse cx="1196" cy="1355" rx="4" ry="6" fill="#fca5a5"/>
-<text x="1170" y="1412" font-size="8.5" fill="#334155">STATUS LED</text>
-<rect x="1060" y="930" width="420" height="80" rx="4" fill="#1f2937" stroke="#0f172a" stroke-width="1.5"/>
-<rect x="1060" y="914" width="420" height="3" fill="#64748b"/>
-<rect x="1060" y="920" width="420" height="3" fill="#64748b"/>
-<rect x="1060" y="926" width="420" height="3" fill="#64748b"/>
-<text x="1072" y="952" font-size="10" font-weight="700" fill="#f8fafc">SSR — 5 Hz zero-cross</text>
-<text x="1072" y="968" font-size="8.5" fill="#94a3b8">3–32 V DC in · AC out</text>
-<circle cx="1060" cy="950" r="4.5" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
-<circle cx="1060" cy="975" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
-<circle cx="1480" cy="960" r="4.5" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
-<text x="1474" y="964" text-anchor="end" font-size="8" fill="#f8fafc">L</text>
-<circle cx="1480" cy="990" r="4.5" fill="#ffffff" stroke="#374151" stroke-width="2"/>
-<text x="1474" y="994" text-anchor="end" font-size="8" fill="#f8fafc">N</text>
-<text x="1072" y="1030" font-size="9.5" fill="#dc2626">⚠ mains — isolated &amp; fused</text>
-<rect x="1120" y="1060" width="240" height="60" rx="6" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
-<path d="M 1140 1092 L 1152 1078 L 1164 1092 L 1176 1078 L 1188 1092 L 1200 1078 L 1212 1092 L 1224 1078 L 1236 1092 L 1248 1078 L 1260 1092 L 1272 1078 L 1284 1092 L 1296 1078 L 1308 1092 L 1320 1078 L 1332 1092 L 1344 1078 L 1356 1092 H 1362" fill="none" stroke="#ea580c" stroke-width="2.5" stroke-linecap="round"/>
-<text x="1240" y="1104" text-anchor="middle" font-size="9.5" font-weight="700" fill="#9a3412">AC heater element</text>
-<rect x="1100" y="205" width="100" height="70" rx="4" fill="#1f2937" stroke="#0f172a" stroke-width="1.5"/>
-<circle cx="1096" cy="225" r="3" fill="#e2e8f0"/>
-<circle cx="1096" cy="260" r="3" fill="#e2e8f0"/>
-<circle cx="1204" cy="225" r="3" fill="#e2e8f0"/>
-<circle cx="1204" cy="260" r="3" fill="#e2e8f0"/>
-<text x="1092" y="229" text-anchor="end" font-size="7.5" fill="#94a3b8">A</text>
-<text x="1092" y="264" text-anchor="end" font-size="7.5" fill="#94a3b8">K</text>
-<text x="1208" y="229" font-size="7.5" fill="#94a3b8">C</text>
-<text x="1208" y="264" font-size="7.5" fill="#94a3b8">E</text>
-<text x="1072" y="198" font-size="10.5" font-weight="700" fill="#92400e">SSR feedback — optocoupler</text>
-<text x="1072" y="285" font-size="9.5" fill="#334155">reads LOW when SSR conducts (heater ON)</text>
-<text x="1072" y="300" font-size="9.5" fill="#334155">internal pull-up — no external R</text>
-<text x="1072" y="315" font-size="9.5" fill="#dc2626">3.3 V logic only — mains isolated</text>
-<rect x="1060" y="330" width="420" height="240" rx="6" fill="#1e3a8a" stroke="#1e40af" stroke-width="1.5"/>
-<text x="1072" y="352" font-size="11" font-weight="700" fill="#f8fafc">MAX31856 #1 — ET (environment)</text>
-<text x="1072" y="368" font-size="8.5" fill="#93c5fd">thermocouple amplifier breakout</text>
-<rect x="1180" y="400" width="120" height="80" rx="2" fill="#0f172a"/>
-<text x="1240" y="447" text-anchor="middle" font-size="8" fill="#94a3b8">MAX31856</text>
-<circle cx="1055" cy="380" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="384" font-size="8.5" fill="#f8fafc">CS</text>
-<circle cx="1055" cy="420" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="424" font-size="8.5" fill="#f8fafc">SCK</text>
-<circle cx="1055" cy="460" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="464" font-size="8.5" fill="#f8fafc">SDI</text>
-<circle cx="1055" cy="500" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="504" font-size="8.5" fill="#f8fafc">SDO</text>
-<circle cx="1100" cy="570" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1100" y="562" text-anchor="middle" font-size="8" fill="#f8fafc">3V3</text>
-<circle cx="1160" cy="570" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1160" y="562" text-anchor="middle" font-size="8" fill="#f8fafc">GND</text>
-<circle cx="1460" cy="480" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1474" y="484" text-anchor="end" font-size="8" fill="#f8fafc">T+</text>
-<circle cx="1460" cy="510" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1474" y="514" text-anchor="end" font-size="8" fill="#f8fafc">T−</text>
-<rect x="1502" y="466" width="56" height="60" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
-<text x="1530" y="492" text-anchor="middle" font-size="10" font-weight="700" fill="#92400e">ET</text>
-<text x="1530" y="506" text-anchor="middle" font-size="8" fill="#92400e">probe</text>
-<text x="1072" y="596" font-size="8.5" fill="#334155">Type-K: yellow = +, red = −</text>
-<rect x="1060" y="640" width="420" height="240" rx="6" fill="#1e3a8a" stroke="#1e40af" stroke-width="1.5"/>
-<text x="1072" y="662" font-size="11" font-weight="700" fill="#f8fafc">MAX31856 #2 — BT (bean)</text>
-<text x="1072" y="678" font-size="8.5" fill="#93c5fd">thermocouple amplifier breakout</text>
-<rect x="1180" y="710" width="120" height="80" rx="2" fill="#0f172a"/>
-<text x="1240" y="757" text-anchor="middle" font-size="8" fill="#94a3b8">MAX31856</text>
-<circle cx="1055" cy="690" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="694" font-size="8.5" fill="#f8fafc">CS</text>
-<circle cx="1055" cy="730" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="734" font-size="8.5" fill="#f8fafc">SCK</text>
-<circle cx="1055" cy="770" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="774" font-size="8.5" fill="#f8fafc">SDI</text>
-<circle cx="1055" cy="810" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1068" y="814" font-size="8.5" fill="#f8fafc">SDO</text>
-<circle cx="1100" cy="880" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1100" y="872" text-anchor="middle" font-size="8" fill="#f8fafc">3V3</text>
-<circle cx="1160" cy="880" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1160" y="872" text-anchor="middle" font-size="8" fill="#f8fafc">GND</text>
-<circle cx="1460" cy="790" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1474" y="794" text-anchor="end" font-size="8" fill="#f8fafc">T+</text>
-<circle cx="1460" cy="820" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1474" y="824" text-anchor="end" font-size="8" fill="#f8fafc">T−</text>
-<rect x="1502" y="776" width="56" height="60" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
-<text x="1530" y="802" text-anchor="middle" font-size="10" font-weight="700" fill="#92400e">BT</text>
-<text x="1530" y="816" text-anchor="middle" font-size="8" fill="#92400e">probe</text>
-<rect x="1300" y="1410" width="160" height="105" rx="6" fill="#1d4ed8" stroke="#1e40af" stroke-width="1.5"/>
-<rect x="1250" y="1428" width="50" height="39" rx="3" fill="#cbd5e1" stroke="#94a3b8" stroke-width="1.5"/>
-<rect x="1262" y="1438" width="10" height="8" fill="#64748b"/>
-<rect x="1262" y="1452" width="10" height="8" fill="#64748b"/>
-<text x="1312" y="1432" font-size="11" font-weight="700" fill="#f8fafc">CH341</text>
-<text x="1312" y="1448" font-size="8.5" fill="#bfdbfe">USB→UART</text>
-<text x="1312" y="1470" font-size="8.5" fill="#bfdbfe">5 V typ. — verify!</text>
-<circle cx="1455" cy="1430" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1445" y="1434" text-anchor="end" font-size="7.5" fill="#f8fafc">TXD</text>
-<circle cx="1455" cy="1450" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1445" y="1454" text-anchor="end" font-size="7.5" fill="#f8fafc">RXD</text>
-<circle cx="1455" cy="1470" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1445" y="1474" text-anchor="end" font-size="7.5" fill="#f8fafc">VCC</text>
-<circle cx="1455" cy="1490" r="4" fill="#ffffff" stroke="#eab308" stroke-width="1.5"/>
-<text x="1445" y="1494" text-anchor="end" font-size="7.5" fill="#f8fafc">GND</text>
-<text x="452" y="1009" font-size="8" fill="#b91c1c">+3.3 V</text>
-<text x="452" y="1077" font-size="8" fill="#0f172a">GND</text>
-<text x="455" y="261" font-size="8" fill="#64748b">NOT USED (strap)</text>
-<text x="1243" y="264" font-size="8" fill="#0f172a">GND</text>
-<text x="1058" y="264" font-size="8" fill="#0f172a">GND</text>
-<text x="1028" y="979" font-size="8" fill="#0f172a">GND</text>
-<text x="1105" y="596" font-size="8" fill="#b91c1c">+3.3 V</text>
-<text x="1165" y="596" font-size="8" fill="#0f172a">GND</text>
-<text x="1105" y="906" font-size="8" fill="#b91c1c">+3.3 V</text>
-<text x="1165" y="906" font-size="8" fill="#0f172a">GND</text>
-<text x="1283" y="1313" font-size="8" fill="#0f172a">GND</text>
-<text x="1258" y="1183" font-size="8" fill="#0f172a">GND</text>
-<text x="1503" y="1494" font-size="8" fill="#0f172a">GND</text>
-<text x="1102" y="314" font-size="8" fill="#92400e">SSR sense (isolated)</text>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1400" viewBox="0 0 1700 1400" font-family="Helvetica, Arial, sans-serif">
+  <rect width="1700" height="1400" fill="#f6f1e6"/>
+
+  <!-- ===== Title ===== -->
+  <text x="60" y="44" font-size="21" font-weight="700" fill="#0f172a">LibreRoaster — Wiring diagram (Fritzing / breadboard style)</text>
+  <text x="60" y="66" font-size="11.5" fill="#475569">ESP32-C3 · same verified pinout as docs/pinout.svg and docs/diagrams/wiring-diagram.svg · generated from the code (src/config/constants.rs + src/hardware/init.rs)</text>
+
+  <!-- ===== ESP32-C3 board ===== -->
+  <rect x="90" y="190" width="310" height="1040" rx="10" fill="#1f2937" stroke="#0f172a" stroke-width="1.5"/>
+  <rect x="180" y="160" width="120" height="32" rx="5" fill="#475569" stroke="#334155" stroke-width="1.5"/>
+  <text x="240" y="181" text-anchor="middle" font-size="9" fill="#cbd5e1">USB-C</text>
+  <text x="150" y="222" font-size="16" font-weight="700" fill="#f8fafc">ESP32-C3</text>
+  <text x="150" y="238" font-size="9" fill="#94a3b8">DevKitM-1 · 3.3 V logic</text>
+
+  <!-- ESP pin pads (right edge) + labels -->
+  <g font-size="10" fill="#f8fafc">
+    <circle cx="397" cy="270" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="274" text-anchor="end" font-weight="700">GPIO1</text>
+    <circle cx="397" cy="340" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="344" text-anchor="end" font-weight="700">GPIO3</text>
+    <circle cx="397" cy="410" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="414" text-anchor="end" font-weight="700">GPIO4</text>
+    <circle cx="397" cy="480" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="484" text-anchor="end" font-weight="700">GPIO5</text>
+    <circle cx="397" cy="550" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="554" text-anchor="end" font-weight="700">GPIO6</text>
+    <circle cx="397" cy="620" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="624" text-anchor="end" font-weight="700">GPIO7</text>
+    <circle cx="397" cy="700" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="704" text-anchor="end" font-weight="700">GPIO8</text>
+    <circle cx="397" cy="780" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="784" text-anchor="end" font-weight="700">GPIO9</text>
+    <circle cx="397" cy="860" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="864" text-anchor="end" font-weight="700">GPIO10</text>
+    <circle cx="397" cy="960" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="964" text-anchor="end" font-weight="700">GPIO20</text>
+    <circle cx="397" cy="1030" r="6" fill="#fbbf24" stroke="#92400e"/><text x="382" y="1034" text-anchor="end" font-weight="700">GPIO21</text>
+    <circle cx="397" cy="1110" r="6" fill="#fca5a5" stroke="#92400e"/><text x="382" y="1114" text-anchor="end" font-weight="700">3V3</text>
+    <circle cx="397" cy="1170" r="6" fill="#d1d5db" stroke="#92400e"/><text x="382" y="1174" text-anchor="end" font-weight="700">GND</text>
+  </g>
+  <text x="150" y="1215" font-size="8.5" fill="#94a3b8">GPIO2 = boot strap: DO NOT connect anything.</text>
+  <text x="150" y="1080" font-size="8.5" fill="#94a3b8">Native USB (internal D+/D−):</text>
+
+  <!-- ===== MAX31856 #2 BT (bean) ===== -->
+  <rect x="560" y="210" width="320" height="170" rx="8" fill="#14532d" stroke="#052e16" stroke-width="1.5"/>
+  <rect x="600" y="240" width="90" height="46" rx="4" fill="#0a0a0a"/>
+  <text x="645" y="267" text-anchor="middle" font-size="9" fill="#e5e5e5">MAX31856</text>
+  <text x="580" y="232" font-size="12" font-weight="700" fill="#f0fdf4">MAX31856 #2 — BT (bean)</text>
+  <text x="700" y="252" font-size="9" fill="#bbf7d0">K thermocouple inside the drum</text>
+  <text x="700" y="266" font-size="9" fill="#bbf7d0">T+ yellow · T− red</text>
+  <text x="700" y="292" font-size="9" fill="#bbf7d0">VCC=3V3 · GND=common</text>
+  <text x="700" y="306" font-size="9" fill="#bbf7d0">FAULT/DRDY: not connected</text>
+  <g font-size="9.5" fill="#f0fdf4" font-weight="700">
+    <circle cx="560" cy="262" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="266">CS</text>
+    <circle cx="560" cy="292" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="296">SCK</text>
+    <circle cx="560" cy="322" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="326">SDI</text>
+    <circle cx="560" cy="352" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="356">SDO</text>
+  </g>
+
+  <!-- ===== MAX31856 #1 ET (ambient) ===== -->
+  <rect x="560" y="420" width="320" height="170" rx="8" fill="#14532d" stroke="#052e16" stroke-width="1.5"/>
+  <rect x="600" y="450" width="90" height="46" rx="4" fill="#0a0a0a"/>
+  <text x="645" y="477" text-anchor="middle" font-size="9" fill="#e5e5e5">MAX31856</text>
+  <text x="580" y="442" font-size="12" font-weight="700" fill="#f0fdf4">MAX31856 #1 — ET (ambient)</text>
+  <text x="700" y="462" font-size="9" fill="#bbf7d0">K thermocouple in the exhaust stream</text>
+  <text x="700" y="476" font-size="9" fill="#bbf7d0">T+ yellow · T− red</text>
+  <text x="700" y="502" font-size="9" fill="#bbf7d0">VCC=3V3 · GND=common</text>
+  <text x="700" y="516" font-size="9" fill="#bbf7d0">FAULT/DRDY: not connected</text>
+  <g font-size="9.5" fill="#f0fdf4" font-weight="700">
+    <circle cx="560" cy="472" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="476">CS</text>
+    <circle cx="560" cy="502" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="506">SCK</text>
+    <circle cx="560" cy="532" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="536">SDI</text>
+    <circle cx="560" cy="562" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="566">SDO</text>
+  </g>
+  <text x="560" y="608" font-size="9.5" fill="#0f766e" font-weight="700">Shared SPI2 · 1 MHz · Mode 1 (CPOL=0, CPHA=1) · software CS, idle HIGH</text>
+
+  <!-- ===== SSR-25DA ===== -->
+  <rect x="560" y="640" width="340" height="160" rx="8" fill="#7f1d1d" stroke="#450a0a" stroke-width="1.5"/>
+  <rect x="600" y="676" width="110" height="60" rx="4" fill="#fef2f2" stroke="#92400e"/>
+  <text x="655" y="700" text-anchor="middle" font-size="9" fill="#7f1d1d" font-weight="700">SSR-25DA</text>
+  <text x="655" y="714" text-anchor="middle" font-size="8" fill="#7f1d1d">zero-cross</text>
+  <text x="580" y="662" font-size="12" font-weight="700" fill="#fef2f2">SSR — heater (mains)</text>
+  <text x="730" y="690" font-size="9" fill="#fecaca">DC control 3–32 V</text>
+  <text x="730" y="704" font-size="9" fill="#fecaca">PWM 5 Hz · 14-bit LEDC</text>
+  <text x="730" y="718" font-size="9" fill="#fecaca">min duty ≈5% (819 ticks)</text>
+  <g font-size="9.5" fill="#fef2f2" font-weight="700">
+    <circle cx="560" cy="700" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="704">DC+</text>
+    <circle cx="560" cy="750" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="572" y="754">DC−</text>
+    <circle cx="900" cy="690" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="888" y="694" text-anchor="end">AC-IN</text>
+    <circle cx="900" cy="740" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="888" y="744" text-anchor="end">AC-OUT</text>
+  </g>
+  <text x="560" y="818" font-size="9" fill="#475569">ESP GND → DC− · heatsink ≈1 W/A · fused</text>
+
+  <!-- ===== AC area ===== -->
+  <rect x="940" y="620" width="620" height="240" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="960" y="644" font-size="12" font-weight="700" fill="#b91c1c">⚠ DANGEROUS AC AREA — 110–240 V — isolate, fuse and disconnect before wiring</text>
+  <rect x="1000" y="670" width="200" height="150" rx="8" fill="#ffffff" stroke="#dc2626" stroke-width="1.5"/>
+  <text x="1100" y="694" text-anchor="middle" font-size="11" font-weight="700" fill="#7f1d1d">Heater</text>
+  <text x="1100" y="710" text-anchor="middle" font-size="11" font-weight="700" fill="#7f1d1d">800–2000 W</text>
+  <text x="1100" y="740" text-anchor="middle" font-size="9" fill="#7f1d1d">L ← SSR AC-OUT</text>
+  <text x="1100" y="756" text-anchor="middle" font-size="9" fill="#7f1d1d">N ← Neutral (direct)</text>
+  <text x="1100" y="772" text-anchor="middle" font-size="9" fill="#7f1d1d">PE → chassis ⚠ mandatory</text>
+  <text x="1100" y="800" text-anchor="middle" font-size="9" fill="#b91c1c" font-weight="700">+ klixon/thermal fuse in series</text>
+  <path d="M900,690 L960,690 L960,720 L1000,720" fill="none" stroke="#dc2626" stroke-width="3"/>
+  <path d="M900,740 L940,740 L940,780 L1000,780" fill="none" stroke="#1d4ed8" stroke-width="3"/>
+  <text x="946" y="712" font-size="8.5" fill="#b91c1c" font-weight="700">Switched L</text>
+  <text x="946" y="770" font-size="8.5" fill="#1d4ed8" font-weight="700">N</text>
+
+  <!-- ===== USB-UART adapter ===== -->
+  <rect x="1290" y="210" width="280" height="160" rx="8" fill="#312e81" stroke="#1e1b4b" stroke-width="1.5"/>
+  <text x="1310" y="234" font-size="12" font-weight="700" fill="#e0e7ff">USB-UART adapter</text>
+  <text x="1310" y="250" font-size="9" fill="#c7d2fe">CH340/CP2102/FTDI → PC (Artisan)</text>
+  <g font-size="9.5" fill="#e0e7ff" font-weight="700">
+    <circle cx="1290" cy="280" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="1302" y="284">TX → GPIO20</text>
+    <circle cx="1290" cy="310" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="1302" y="314">RX ← GPIO21</text>
+    <circle cx="1290" cy="340" r="4.5" fill="#fbbf24" stroke="#92400e"/><text x="1302" y="344">GND → ESP GND</text>
+  </g>
+  <text x="1310" y="362" font-size="9" fill="#fca5a5" font-weight="700">⚠ VCC/logic at 3.3 V — NEVER 5 V</text>
+
+  <!-- ===== Legend ===== -->
+  <rect x="1290" y="400" width="280" height="196" rx="8" fill="#fbf8f1" stroke="#e3d9c3" stroke-width="1.5"/>
+  <text x="1305" y="422" font-size="11" font-weight="700" fill="#0f172a">Color key</text>
+  <g font-size="9.5" fill="#334155">
+    <line x1="1305" y1="436" x2="1335" y2="436" stroke="#0d9488" stroke-width="3"/><text x="1342" y="440">SPI bus (SCK/MOSI/MISO)</text>
+    <line x1="1305" y1="456" x2="1335" y2="456" stroke="#115e59" stroke-width="3"/><text x="1342" y="460">Chip-select (CS)</text>
+    <line x1="1305" y1="476" x2="1335" y2="476" stroke="#dc2626" stroke-width="3"/><text x="1342" y="480">SSR 5 Hz / AC ⚠</text>
+    <line x1="1305" y1="496" x2="1335" y2="496" stroke="#ea580c" stroke-width="3"/><text x="1342" y="500">Fan PWM 25 kHz</text>
+    <line x1="1305" y1="516" x2="1335" y2="516" stroke="#2563eb" stroke-width="3"/><text x="1342" y="520">Status LED</text>
+    <line x1="1305" y1="536" x2="1335" y2="536" stroke="#7c3aed" stroke-width="3"/><text x="1342" y="540">UART0 (Artisan)</text>
+    <line x1="1305" y1="556" x2="1335" y2="556" stroke="#d97706" stroke-width="3" stroke-dasharray="6 4"/><text x="1342" y="560">Heat sense (optional)</text>
+    <line x1="1305" y1="576" x2="1335" y2="576" stroke="#dc2626" stroke-width="3"/><text x="1342" y="580">3.3 V</text>
+  </g>
+
+  <!-- ===== SPI wires (teal) ===== -->
+  <g fill="none" stroke="#0d9488" stroke-width="2.5" stroke-linecap="round">
+    <path d="M397,550 C470,550 490,292 556,292"/>
+    <path d="M397,550 C460,550 490,502 556,502"/>
+    <path d="M397,620 C480,620 480,322 556,322"/>
+    <path d="M397,620 C470,620 490,532 556,532"/>
+    <path d="M556,352 C480,352 460,480 401,480"/>
+    <path d="M556,562 C470,562 460,480 401,480"/>
+  </g>
+  <g font-size="8.5" fill="#0f766e" font-weight="700">
+    <text x="430" y="404">SCK=GPIO6</text>
+    <text x="430" y="656">MOSI=GPIO7</text>
+    <text x="424" y="470">MISO=GPIO5</text>
+  </g>
+
+  <!-- ===== CS wires (dark teal) ===== -->
+  <g fill="none" stroke="#115e59" stroke-width="2.5" stroke-linecap="round">
+    <path d="M397,410 C460,410 490,262 556,262"/>
+    <path d="M397,340 C450,340 490,472 556,472"/>
+  </g>
+  <g font-size="8.5" fill="#115e59" font-weight="700">
+    <text x="428" y="322">CS_BT=GPIO4</text>
+    <text x="428" y="428">CS_ET=GPIO3</text>
+  </g>
+
+  <!-- ===== SSR wire (red) ===== -->
+  <path d="M397,860 C450,860 480,700 556,700" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round"/>
+  <text x="428" y="792" font-size="8.5" fill="#b91c1c" font-weight="700">SSR=GPIO10</text>
+  <path d="M556,750 L520,750 L520,772" fill="none" stroke="#111827" stroke-width="2"/>
+  <g stroke="#111827" stroke-width="2"><line x1="508" y1="772" x2="532" y2="772"/><line x1="512" y1="777" x2="528" y2="777"/><line x1="516" y1="782" x2="524" y2="782"/></g>
+  <text x="536" y="780" font-size="8.5" fill="#374151">GND</text>
+
+  <!-- ===== UART wires (violet) ===== -->
+  <g fill="none" stroke="#7c3aed" stroke-width="2.5" stroke-linecap="round">
+    <path d="M397,960 L520,960 L520,175 L1265,175 L1265,280 L1286,280"/>
+    <path d="M397,1030 L535,1030 L535,195 L1250,195 L1250,310 L1286,310"/>
+  </g>
+  <text x="560" y="168" font-size="8.5" fill="#6d28d9" font-weight="700">UART0 115200 8N1 — GPIO20 RX ← adapter TX · GPIO21 TX → adapter RX</text>
+
+  <!-- ===== LED wire (blue) ===== -->
+  <path d="M397,700 L430,700 L430,1040 L556,1040" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- ===== Heat-sense wire (dashed amber) ===== -->
+  <path d="M397,270 L450,270 L450,895 L556,895" fill="none" stroke="#d97706" stroke-width="2.5" stroke-dasharray="7 5" stroke-linecap="round"/>
+  <text x="456" y="262" font-size="8.5" fill="#b45309" font-weight="700">GPIO1 (optional)</text>
+
+  <!-- ===== Optional heat sense ===== -->
+  <rect x="560" y="845" width="340" height="100" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="580" y="868" font-size="11.5" font-weight="700" fill="#92400e">SSR current sense (OPTIONAL)</text>
+  <text x="580" y="888" font-size="9" fill="#78350f">CT or stretched-pulse optocoupler → GPIO1</text>
+  <text x="580" y="904" font-size="9" fill="#78350f">ESP internal pull-up · LOW = heat · never touch mains</text>
+  <text x="580" y="920" font-size="9" fill="#78350f">Default build does NOT interpret it (heat-sense opt-in feature)</text>
+  <text x="580" y="936" font-size="8.5" fill="#92400e">No circuit: do not connect anything to GPIO1</text>
+
+  <!-- ===== Status LED ===== -->
+  <rect x="560" y="990" width="340" height="100" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="580" y="1012" font-size="11.5" font-weight="700" fill="#1e40af">Status LED — GPIO8 (active-HIGH)</text>
+  <line x1="560" y1="1040" x2="620" y2="1040" stroke="#2563eb" stroke-width="2.5"/>
+  <rect x="620" y="1031" width="60" height="18" rx="3" fill="#fff" stroke="#2563eb"/><text x="650" y="1044" text-anchor="middle" font-size="9" fill="#1e40af" font-weight="700">330 Ω</text>
+  <line x1="680" y1="1040" x2="720" y2="1040" stroke="#2563eb" stroke-width="2.5"/>
+  <polygon points="720,1030 720,1050 740,1040" fill="#fbbf24" stroke="#b45309"/><line x1="740" y1="1030" x2="740" y2="1050" stroke="#b45309" stroke-width="2"/>
+  <line x1="740" y1="1040" x2="790" y2="1040" stroke="#111827" stroke-width="2"/>
+  <g stroke="#111827" stroke-width="2"><line x1="790" y1="1040" x2="810" y2="1040"/><line x1="794" y1="1046" x2="806" y2="1046"/><line x1="798" y1="1052" x2="802" y2="1052"/></g>
+  <text x="580" y="1072" font-size="9" fill="#1e40af">Push-pull · patterns: Off / 1 Hz / Solid / 4 Hz · panic: blinking</text>
+
+  <!-- ===== Fan stage ===== -->
+  <!-- GPIO9 orange wire -->
+  <path d="M397,780 L460,780 L460,1200 L500,1200" fill="none" stroke="#ea580c" stroke-width="3" stroke-linecap="round"/>
+  <rect x="500" y="1191" width="44" height="18" rx="3" fill="#fff" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="522" y="1204" text-anchor="middle" font-size="8.5" fill="#9a3412" font-weight="700">1 kΩ</text>
+  <line x1="544" y1="1200" x2="660" y2="1200" stroke="#ea580c" stroke-width="3"/>
+  <!-- pull-up 10k -->
+  <line x1="460" y1="1155" x2="480" y2="1155" stroke="#ea580c" stroke-width="2.5"/>
+  <rect x="480" y="1146" width="44" height="18" rx="3" fill="#fff" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="502" y="1139" text-anchor="middle" font-size="8.5" fill="#9a3412" font-weight="700">10 kΩ</text>
+  <line x1="524" y1="1155" x2="560" y2="1155" stroke="#ea580c" stroke-width="2.5"/>
+  <line x1="560" y1="1155" x2="560" y2="1128" stroke="#dc2626" stroke-width="2.5"/>
+  <text x="560" y="1120" text-anchor="middle" font-size="9" fill="#b91c1c" font-weight="700">3V3</text>
+  <!-- 100k pull-down -->
+  <line x1="600" y1="1200" x2="600" y2="1240" stroke="#ea580c" stroke-width="2.5"/>
+  <rect x="578" y="1240" width="44" height="18" rx="3" fill="#fff" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="600" y="1268" text-anchor="middle" font-size="8.5" fill="#9a3412" font-weight="700">100 kΩ</text>
+  <line x1="600" y1="1258" x2="600" y2="1288" stroke="#111827" stroke-width="2"/>
+  <g stroke="#111827" stroke-width="2"><line x1="588" y1="1288" x2="612" y2="1288"/><line x1="592" y1="1294" x2="608" y2="1294"/><line x1="596" y1="1300" x2="604" y2="1300"/></g>
+  <text x="466" y="772" font-size="8.5" fill="#9a3412" font-weight="700">FAN=GPIO9 ⚠ strap</text>
+
+  <!-- MOSFET -->
+  <rect x="660" y="1150" width="150" height="110" rx="8" fill="#1c1917" stroke="#0c0a09" stroke-width="1.5"/>
+  <text x="735" y="1174" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fafaf9">MOSFET IRLZ44N</text>
+  <text x="735" y="1190" text-anchor="middle" font-size="8.5" fill="#a8a29e">logic-level (no IRF520)</text>
+  <text x="672" y="1204" font-size="9" fill="#fafaf9" font-weight="700">G</text>
+  <text x="729" y="1163" font-size="9" fill="#fafaf9" font-weight="700">D</text>
+  <text x="729" y="1256" font-size="9" fill="#fafaf9" font-weight="700">S</text>
+  <line x1="735" y1="1150" x2="735" y2="1110" stroke="#ea580c" stroke-width="2.5"/>
+  <line x1="735" y1="1110" x2="950" y2="1110" stroke="#ea580c" stroke-width="2.5"/>
+  <line x1="950" y1="1110" x2="950" y2="1180" stroke="#ea580c" stroke-width="2.5"/>
+  <line x1="950" y1="1180" x2="986" y2="1180" stroke="#ea580c" stroke-width="2.5"/>
+  <line x1="735" y1="1260" x2="735" y2="1288" stroke="#111827" stroke-width="2"/>
+  <g stroke="#111827" stroke-width="2"><line x1="723" y1="1288" x2="747" y2="1288"/><line x1="727" y1="1294" x2="743" y2="1294"/><line x1="731" y1="1300" x2="739" y2="1300"/></g>
+
+  <!-- DC fan -->
+  <rect x="990" y="1130" width="190" height="120" rx="10" fill="#e7e5e4" stroke="#57534e" stroke-width="2"/>
+  <circle cx="1085" cy="1180" r="34" fill="#fafaf9" stroke="#57534e" stroke-width="1.5"/>
+  <path d="M1085,1150 L1095,1175 L1085,1180 L1075,1175 Z M1112,1196 L1090,1190 L1085,1180 L1095,1186 Z M1058,1196 L1080,1190 L1085,1180 L1075,1186 Z" fill="#78716c"/>
+  <text x="1085" y="1234" text-anchor="middle" font-size="10" font-weight="700" fill="#292524">12 V DC fan</text>
+  <text x="1085" y="1246" text-anchor="middle" font-size="8.5" fill="#57534e">PWM 25 kHz</text>
+  <circle cx="990" cy="1180" r="4" fill="#fbbf24" stroke="#92400e"/><text x="998" y="1174" font-size="8.5" fill="#292524" font-weight="700">−</text>
+  <circle cx="1180" cy="1160" r="4" fill="#fbbf24" stroke="#92400e"/><text x="1168" y="1154" font-size="8.5" fill="#292524" font-weight="700">+</text>
+
+  <!-- Flyback Schottky -->
+  <rect x="1000" y="1082" width="170" height="30" rx="5" fill="#fff" stroke="#57534e" stroke-width="1.5"/>
+  <text x="1085" y="1101" text-anchor="middle" font-size="9" fill="#292524" font-weight="700">SS34 Schottky (cathode→+12 V)</text>
+  <line x1="1030" y1="1112" x2="1030" y2="1130" stroke="#57534e" stroke-width="1.5"/>
+  <line x1="1150" y1="1112" x2="1168" y2="1150" stroke="#57534e" stroke-width="1.5"/>
+  <text x="1000" y="1074" font-size="8.5" fill="#7f1d1d" font-weight="700">Flyback mandatory (1N4007 too slow)</text>
+
+  <!-- 12V supply -->
+  <rect x="1250" y="1130" width="200" height="120" rx="8" fill="#fee2e2" stroke="#b91c1c" stroke-width="2"/>
+  <text x="1350" y="1156" text-anchor="middle" font-size="11" font-weight="700" fill="#7f1d1d">12 V DC supply</text>
+  <text x="1350" y="1172" text-anchor="middle" font-size="9" fill="#7f1d1d">≥5 A · fan only</text>
+  <circle cx="1250" cy="1160" r="4" fill="#fbbf24" stroke="#92400e"/><text x="1258" y="1154" font-size="8.5" fill="#7f1d1d" font-weight="700">+12V</text>
+  <circle cx="1250" cy="1220" r="4" fill="#fbbf24" stroke="#92400e"/><text x="1258" y="1224" font-size="8.5" fill="#7f1d1d" font-weight="700">GND</text>
+  <line x1="1180" y1="1160" x2="1246" y2="1160" stroke="#dc2626" stroke-width="2.5"/>
+  <line x1="1250" y1="1220" x2="1250" y2="1250" stroke="#111827" stroke-width="2"/>
+  <g stroke="#111827" stroke-width="2"><line x1="1238" y1="1250" x2="1262" y2="1250"/><line x1="1242" y1="1256" x2="1258" y2="1256"/><line x1="1246" y1="1262" x2="1254" y2="1262"/></g>
+  <text x="1270" y="1266" font-size="8.5" fill="#374151">GND → common star</text>
+  <text x="990" y="1290" font-size="9" fill="#57534e">Power: 12 V to the fan only; ESP 3V3 to MAX31856 VCC and SSR logic; all GNDs to a single star point.</text>
+
+  <!-- ===== Footer ===== -->
+  <text x="60" y="1352" font-size="10.5" fill="#b91c1c" font-weight="700">⚠ GPIO9 (fan) and GPIO8 (LED) are strap pins: external hardware must not pull them LOW during reset. GPIO2 = boot strap: do not connect anything.</text>
+  <text x="60" y="1370" font-size="10.5" fill="#b91c1c" font-weight="700">⚠ SSR and heater are MAINS (110–240 V): isolate, fuse, mandatory PE earth, and disconnect power before wiring. GPIO logic: 3.3 V only (max 3.6 V).</text>
+  <text x="60" y="1388" font-size="9.5" fill="#57534e">Generated from the LibreRoaster repository code (constants.rs + init.rs, v0.0.2-alpha). Resistor and component values: docs/pinout.md §Detailed Build Notes.</text>
 </svg>

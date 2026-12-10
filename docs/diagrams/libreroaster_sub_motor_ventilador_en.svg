@@ -59,7 +59,7 @@
 
   <!-- flyback diode across motor -->
   <rect x="660" y="252" width="150" height="34" rx="4" fill="#eef" class="box"/>
-  <text x="735" y="274" text-anchor="middle" class="w">Flyback 1N4007/Schottky (MANDATORY)</text>
+  <text x="735" y="274" text-anchor="middle" class="w">Flyback Schottky SS34/1N5819 (MANDATORY)</text>
   <text x="735" y="300" text-anchor="middle" class="n">cathode→(+12V), anode→(Drain)</text>
 
   <!-- 12V supply -->

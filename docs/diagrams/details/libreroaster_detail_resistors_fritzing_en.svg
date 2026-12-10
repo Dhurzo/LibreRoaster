@@ -117,7 +117,7 @@
 <text x="820" y="454" class="n">punches ESD diode → latch-up → 1A+ → chip cracks</text>
 <rect x="840" y="466" width="120" height="30" rx="6" fill="#fff" stroke="#333" stroke-width="1.5"/><text x="900" y="486" text-anchor="middle" class="p">Fan 12V M</text>
 <line x1="900" y1="496" x2="900" y2="520" stroke="#ea580c" stroke-width="2"/>
-<text x="920" y="504" class="n">1N4007</text>
+<text x="920" y="504" class="n">SS34 Schottky</text>
 <line x1="960" y1="480" x2="960" y2="520" stroke="#333" stroke-width="2"/>
 <text x="970" y="492" class="n">cathode → +12V</text>
 <text x="970" y="508" class="n">anode → Drain</text>
@@ -128,7 +128,7 @@
 <rect x="40" y="580" width="1120" height="140" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
 <text x="60" y="602" class="t">Resistor Kit — Buy This (Brown-Black-Orange = 10k, Brown-Black-Red = 1k, Brown-Black-Yellow = 100k, Orange-Orange-Brown = 330Ω)</text>
 <table></table>
-<text x="60" y="624" class="n">10kΩ (×2: GPIO9 pull-up + ESD series)  ·  1kΩ (×2: gate series + UART series)  ·  100kΩ (×1: weak gate pull-down)  ·  330Ω (×1: LED)  ·  1N4007 flyback  ·  BAT54 Schottky (optional back-power)</text>
+<text x="60" y="624" class="n">10kΩ (×2: GPIO9 pull-up + ESD series)  ·  1kΩ (×2: gate series + UART series)  ·  100kΩ (×1: weak gate pull-down)  ·  330Ω (×1: LED)  ·  SS34/1N5819 Schottky flyback  ·  BAT54 Schottky (optional back-power)</text>
 <text x="60" y="646" class="n">Tolerance ±5% carbon film is fine. Power 0.125W (0.25W also ok). Keep fan divider 10k/100k ratio exactly 1:10 for 3.0V boot level — do not use 10k/10k.</text>
 <text x="60" y="668" class="w">QUICK CHECK BEFORE POWER: DMM GPIO9 &gt;2.5V in first 1ms after reset · 3.3V rail 3.135–3.465V · No GPIO &gt;3.6V · GND common, no loops</text>
 <text x="60" y="690" class="n">Verify: 10k pull-up on GPIO9 line (brown-black-orange-gold) + 100k gate→GND (brown-black-yellow-gold) separated by 1k (brown-black-red-gold)</text>

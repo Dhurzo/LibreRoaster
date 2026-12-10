@@ -134,7 +134,7 @@
     <!-- Optional peripherals -->
     <rect x="10" y="405" width="160" height="16" rx="3" fill="#f1f5f9"/>
     <text x="15" y="417" class="pin">GPIO2</text>
-    <text x="60" y="417" class="pin-func">UNUSED (VDD_SPI strapping)</text>
+    <text x="60" y="417" class="pin-func">UNUSED (boot-mode strapping)</text>
     <text x="15" y="429" class="pin-warn">⚠️ Do NOT connect — no microphone in firmware</text>
 
     <rect x="10" y="448" width="160" height="16" rx="3" fill="#fefce8"/>
@@ -447,7 +447,7 @@
     <text x="15" y="185" class="note">gate pull-down keeps fan OFF. See datasheet.</text>
 
     <text x="15" y="210" class="warn-badge">⚠️ GPIO2 is a strapping pin</text>
-    <text x="15" y="224" class="note">VDD_SPI strap — leave unconnected.</text>
+    <text x="15" y="224" class="note">Boot-mode strap — leave unconnected.</text>
     <text x="15" y="238" class="note">Do NOT drive GPIO2 LOW at boot.</text>
 
     <text x="15" y="263" class="warn-badge">✅ GPIO8 — NOT strapping (normal boot)</text>

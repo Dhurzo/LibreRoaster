@@ -62,7 +62,7 @@
   <rect x="80" y="238" width="16" height="54" rx="8" fill="#94a3b8"/>
   <text x="100" y="266" font-size="13" font-weight="700" fill="#94a3b8">GPIO2</text>
   <text x="185" y="258" font-size="12.5" font-weight="700" fill="#64748b">⚠ NOT USED</text>
-  <text x="185" y="278" font-size="10" fill="#94a3b8">VDD_SPI strap — never connect</text>
+  <text x="185" y="278" font-size="10" fill="#94a3b8">Boot-mode strap — never connect</text>
   <!-- GPIO3 -->
   <rect x="80" y="306" width="320" height="54" rx="8" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
   <rect x="80" y="306" width="16" height="54" rx="8" fill="#0f766e"/>
@@ -297,7 +297,7 @@
   <text x="1132" y="1109" font-size="9" fill="#475569">1 kΩ</text>
   <path d="M 1154 1095 H 1180" fill="none" stroke="#ea580c" stroke-width="2.5"/>
   <path d="M 1170 1095 V 1130" fill="none" stroke="#ea580c" stroke-width="1.5"/>
-  <text x="1177" y="1124" font-size="9" fill="#c2410c">10 kΩ → GND</text>
+  <text x="1177" y="1124" font-size="9" fill="#c2410c">100 kΩ → GND</text>
   <rect x="1180" y="1077" width="70" height="36" rx="4" fill="#ffffff" stroke="#ea580c" stroke-width="1.5"/>
   <text x="1188" y="1096" font-size="9.5" font-weight="700" fill="#c2410c">N-MOSFET</text>
   <path d="M 1250 1095 H 1300" fill="none" stroke="#ea580c" stroke-width="2.5"/>
@@ -311,7 +311,7 @@
   <path d="M 1340 1113 V 1130" fill="none" stroke="#64748b" stroke-width="1.5"/>
   <polygon points="1334,1130 1346,1130 1340,1138" fill="#64748b"/>
   <line x1="1336" y1="1142" x2="1344" y2="1142" stroke="#64748b" stroke-width="1.5"/>
-  <text x="1352" y="1134" font-size="9" fill="#475569">1N4007 flyback</text>
+  <text x="1352" y="1134" font-size="9" fill="#475569">SS34 Schottky flyback</text>
   <text x="1112" y="1172" font-size="10" font-weight="600" fill="#dc2626">strap pin: 10 kΩ pull-up keeps boot HIGH</text>
   <text x="1112" y="1188" font-size="9.5" fill="#475569">series 1 kΩ + gate pull-down 100 kΩ weak (fan OFF at boot)</text>
 

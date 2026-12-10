@@ -14,7 +14,7 @@ Start with the path that matches your goal:
 | Understand the runtime and control core | [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CONTROL_LOOP.md`](CONTROL_LOOP.md), [`CONTROL_CORE.md`](CONTROL_CORE.md) |
 | Look up the serial protocol | [`PROTOCOL.md`](PROTOCOL.md) |
 | Interpret STATUS and diagnostics | [`INSTRUMENTATION.md`](INSTRUMENTATION.md) |
-| Build or wire the hardware | [`HARDWARE.md`](HARDWARE.md), [`pinout.md`](pinout.md) |
+| Build or wire the hardware | [`HARDWARE.md`](HARDWARE.md), [`pinout.md`](pinout.md), [`pinout_quickstart.md`](pinout_quickstart.md) |
 | Record physical HIL calibration / TUNE results | [`HIL-TUNE-LOG.md`](HIL-TUNE-LOG.md) |
 | Choose USB or UART | [`CONNECTION_TYPES.md`](CONNECTION_TYPES.md) |
 | Build, flash, test, or run quality gates | [`DEVELOPMENT.md`](DEVELOPMENT.md) |
@@ -61,6 +61,7 @@ point to the canonical owner for normative detail.
 
 1. [`HARDWARE.md`](HARDWARE.md) for the firmware pin map and electrical constraints.
 2. [`pinout.md`](pinout.md) for physical wiring and board safety.
+   - One-page checklist: [`pinout_quickstart.md`](pinout_quickstart.md); breadboard layout: [`pinout_fritzing_bb.svg`](pinout_fritzing_bb.svg).
 3. [`CONNECTION_TYPES.md`](CONNECTION_TYPES.md) for USB/UART and GPIO9 boot behavior.
 4. [`preflight-check.md`](preflight-check.md) before first power-on.
 

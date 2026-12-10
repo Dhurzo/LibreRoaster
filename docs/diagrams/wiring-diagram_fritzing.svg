@@ -51,7 +51,7 @@
     <circle cx="800" cy="588" r="4" fill="#00ACC1"/><text x="788" y="592" class="pinw">UART RX · GPIO20</text>
     <circle cx="800" cy="640" r="4" fill="#3949AB"/><text x="788" y="644" class="pinw">USB-C (native CDC)</text>
   </g>
-  <text x="660" y="668" text-anchor="middle" class="pinw" font-size="9.5">GPIO2 = strapping VDD_SPI · UNUSED (there is no microphone)</text>
+  <text x="660" y="668" text-anchor="middle" class="pinw" font-size="9.5">GPIO2 = boot-mode strap · UNUSED (there is no microphone)</text>
 
   <!-- ===================== MAX31856 BT (top-left) ===================== -->
   <rect x="60" y="80" width="230" height="130" rx="6" fill="#e8f0ff" class="box"/>

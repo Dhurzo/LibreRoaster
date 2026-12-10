@@ -54,7 +54,7 @@ devices:
       - { name: "GPIO21", gpio: 21, function: "UART TX",   type: "output", note: "→ Artisan PC (via USB-UART adapter)" }
 
       # --- Not used ---
-      - { name: "GPIO2",  gpio: 2,  function: "NOT USED",  type: "input",  note: "⚠️ STRAPPING PIN (VDD_SPI) — deliberately avoided by firmware; do not connect" }
+      - { name: "GPIO2",  gpio: 2,  function: "NOT USED",  type: "input",  note: "⚠️ BOOT-MODE STRAPPING PIN — deliberately avoided by firmware; do not connect" }
 
       # --- Optional: Status LED ---
       - { name: "GPIO8",  gpio: 8,  function: "LED",        type: "output", note: "Push-pull output — NOT sampled for normal boot; error blink indicator" }
@@ -165,7 +165,7 @@ devices:
     label: "Electret Microphone + Amplifier (MAX4466) — not wired"
     position: { x: 20, y: 340 }
     pins:
-      - { name: "OUT", note: "Analog output — NOT CONNECTED: no ADC input assigned by current firmware (GPIO2, the natural candidate, is avoided: VDD_SPI strap)" }
+      - { name: "OUT", note: "Analog output — NOT CONNECTED: no ADC input assigned by current firmware (GPIO2, the natural candidate, is avoided: boot-mode strap)" }
       - { name: "VCC", voltage: "3.3V", note: "Powered from ESP32 3.3V" }
       - { name: "GND", voltage: "GND", note: "Common ground" }
 
@@ -277,7 +277,7 @@ annotations:
     pins: [9]
     severity: warning
 
-  - text: "⚠️ GPIO2 (VDD_SPI) is a strapping pin — the firmware deliberately avoids it (SPI MISO is routed via GPIO5). Do not connect the optional microphone until a dedicated ADC input is assigned."
+  - text: "⚠️ GPIO2 (boot-mode strap) is a strapping pin — the firmware deliberately avoids it (SPI MISO is routed via GPIO5). Do not connect the optional microphone until a dedicated ADC input is assigned."
     pins: [2]
     severity: warning
 

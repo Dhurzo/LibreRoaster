@@ -2,6 +2,8 @@
 
 **Last updated:** 2026-10-24 — firmware pin map and wiring references reviewed against `src/config/constants.rs` and `src/hardware/init.rs`.
 
+**Quickstart:** [`pinout_quickstart.md`](pinout_quickstart.md) — one-page wiring checklist derived from the same code references.
+
 ## Overview
 
 Pin assignments for the LibreRoaster coffee roaster firmware running on **ESP32-C3** (RISC-V). All pins are optimized for the ESP32-C3's capabilities and the coffee roaster application requirements.
@@ -105,6 +107,10 @@ Full pin-to-pin build reference:
 ![LibreRoaster complete wiring diagram](diagrams/wiring-diagram.svg)
 
 [Fritzing version](diagrams/wiring-diagram_fritzing.svg) — same circuit, breadboard style.
+
+[Pinout Fritzing view](pinout_fritzing.svg) — component-level pinout illustration.
+
+[Breadboard layout](pinout_fritzing_bb.svg) — physical breadboard placement and jumper wiring.
 
 ### Subsystem diagrams
 

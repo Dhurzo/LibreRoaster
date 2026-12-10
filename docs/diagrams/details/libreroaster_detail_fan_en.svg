@@ -71,7 +71,7 @@
 <line x1="590" y1="340" x2="590" y2="380" class="wire" stroke="#333"/>
 <!-- Flyback -->
 <rect x="520" y="380" width="140" height="34" rx="4" fill="#eef" stroke="#333" stroke-width="1.2"/>
-<text x="590" y="402" text-anchor="middle" class="w">1N4007 Flyback</text>
+<text x="590" y="402" text-anchor="middle" class="w">SS34 Schottky Flyback</text>
 <text x="590" y="418" text-anchor="middle" class="n">cathode → +12V · anode → D</text>
 <line x1="590" y1="352" x2="590" y2="380" class="wire" stroke="#FF5722"/>
 <line x1="590" y1="414" x2="590" y2="434" class="wire" stroke="#333" stroke-width="2"/>
