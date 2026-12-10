@@ -59,6 +59,10 @@ paths still need real bench validation.
 For a no-hardware check, start with [`docs/SIMULATION.md`](docs/SIMULATION.md). To inspect or
 change the firmware, use [`docs/FEATURE_MAP.md`](docs/FEATURE_MAP.md).
 
+**Running tests:** the host suite needs the `test` feature, so use `cargo tt` (alias for
+`cargo test --features test`) — plain `cargo test` fails to link the integration tests.
+The full command matrix lives in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
 ## 📚 DOCUMENTATION
 
 | Section | Document |

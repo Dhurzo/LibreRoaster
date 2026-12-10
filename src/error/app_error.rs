@@ -6,7 +6,7 @@
 
 use crate::input::InputError;
 use core::fmt;
-#[cfg(feature = "std")]
+#[cfg(feature = "host-std")]
 extern crate std;
 use alloc::string::String;
 

@@ -6,6 +6,10 @@ runner = "espflash flash --monitor --chip esp32c3"
 # Run: cargo unsafe-check
 unsafe-check = "geiger --all-targets --output-format Utf8"
 flash-riscv = "build --target riscv32imc-unknown-none-elf"
+# Host test suite requires the `test` feature (it supplies the host Embassy
+# time driver); plain `cargo test` fails to link the integration tests.
+# See docs/DEVELOPMENT.md for the full matrix.
+tt = "test --features test"
 
 [env]
 ESP_LOG="info"

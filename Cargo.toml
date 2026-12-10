@@ -39,8 +39,10 @@ required-features = ["simulated-sensors"]
 
 [features]
 default = []
-std = ["embedded-hal-02"]
-test = ["std", "instrumentation"]
+# Host-only std compatibility surface (renamed from `std` to avoid
+# confusion with the language's std). The embedded build never enables it.
+host-std = ["embedded-hal-02"]
+test = ["host-std", "instrumentation"]
 instrumentation = []
 async-lock-depth-metrics = []
 embedded = []
