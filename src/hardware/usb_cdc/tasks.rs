@@ -106,12 +106,6 @@ pub fn process_usb_command_data(data: &[u8]) {
     }
 }
 
-/// Test-only version of process_usb_command_data for integration tests.
-#[cfg(feature = "test")]
-pub fn process_usb_command_data_test(data: &[u8]) {
-    process_usb_command_data(data);
-}
-
 /// Internal handler for complete USB command (legacy compatibility path).
 fn handle_complete_usb_command(command: &[u8]) {
     // Skip parsing — and with it the parser-side PROFILE/FANPROFILE FIFO side

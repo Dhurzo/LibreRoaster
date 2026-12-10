@@ -252,13 +252,6 @@ where
         Ok(())
     }
 
-    /// Program the device for Type-K thermocouples (CR1 = 0x03).
-    pub fn configure_type_k(&mut self) -> Result<(), Max31856Error> {
-        // Type K (TC TYPE = 0011). The 50 Hz filter lives in CR0 bit 0, not in CR1.
-        self.write_register(0x81, 0x03)?;
-        Ok(())
-    }
-
     fn read_conversion_block(&mut self) -> Result<Max31856Reading, Max31856Error> {
         // Read all 6 bytes (0x0A-0x0F) in a single SPI burst: CJTH, CJTL,
         // LTCB0-2, fault. One burst guarantees every byte comes from the

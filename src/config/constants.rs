@@ -46,10 +46,6 @@ pub const FAN_PWM_FREQUENCY_HZ: u32 = 25000;
 /// zero-cross SSRs (SSR-25DA, etc.). Minimum achievable on ESP32-C3 at 14-bit
 /// resolution (APBClk 80 MHz, max LEDC divider 262 143, no REF_TICK available).
 pub const SSR_CONTROL_CYCLE_HZ: u32 = 5;
-pub const FAN_LEDC_CHANNEL: u8 = 0;
-pub const SSR_LEDC_CHANNEL: u8 = 1;
-pub const SSR_LEDC_TIMER: u8 = 0;
-pub const FAN_LEDC_TIMER: u8 = 1;
 /// SSR LEDC duty resolution in bits (14-bit → 16 384 steps).
 pub const SSR_PWM_RESOLUTION: u8 = 14;
 /// Fan LEDC duty resolution in bits (8-bit → 256 steps).
@@ -241,8 +237,6 @@ pub const PROBE_STUCK_PID_PLATEAU_LATCH_SECS: u64 = 600;
 pub const PROBE_STUCK_PID_PLATEAU_MIN_DUTY_PCT: f32 = 50.0;
 const _: () = assert!(PROBE_STUCK_PID_PLATEAU_WARN_SECS < PROBE_STUCK_PID_PLATEAU_LATCH_SECS);
 const _: () = assert!((PROBE_STUCK_PID_PLATEAU_LATCH_SECS as u32) < MAX_ROAST_TIME_SECS);
-/// Contract: max ms to wait for SSR current-sense confirmation before flagging `NotDetected`/`Error`.
-pub const SSR_DETECTION_TIMEOUT_MS: u32 = 100;
 /// Number of retry attempts to turn off the heater during emergency shutdown.
 pub const EMERGENCY_HEATER_OFF_RETRIES: u8 = 3;
 /// Number of retry attempts to force the fan to 100 % during emergency
@@ -574,8 +568,6 @@ pub const MAX_MANUAL_HEAT_SESSION_SECS: u32 = 5400;
 /// `MAX_ROAST_TIME_SECS` applies, anchored to the charge (F-C2).
 pub const MAX_PID_UNCHARGED_SESSION_SECS: u32 = 3600;
 const _: () = assert!(MAX_PID_UNCHARGED_SESSION_SECS > MAX_ROAST_TIME_SECS);
-
-pub const PREHEAT_HOLD_TOLERANCE_C: f32 = 2.0;
 
 /// Lower bound of the valid control-target range (°C).
 /// Named constant for the applied range (see `is_valid_target_temp`).

@@ -128,11 +128,6 @@ impl TemperatureCommandHandler {
         self.pid_controller.integrator_value()
     }
 
-    /// Get current PID derivative value
-    pub fn pid_derivative_value(&self) -> f32 {
-        self.pid_controller.derivative_value()
-    }
-
     /// Check if PID integrator is clamped
     pub fn pid_integrator_clamped(&self) -> bool {
         self.pid_controller.is_integrator_clamped()

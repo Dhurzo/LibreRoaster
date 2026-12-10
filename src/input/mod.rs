@@ -6,8 +6,6 @@
 pub mod multiplexer;
 /// TC4/Artisan command-line parser and PROFILE/FANPROFILE staging.
 pub mod parser;
-// NOTE: init_state module is commented out (handshake disabled for Artisan Scope)
-// pub mod init_state;
 
 /// Active-transport types re-exported for the application layer.
 pub use multiplexer::{CommChannel, CommandMultiplexer};
@@ -15,7 +13,7 @@ pub use multiplexer::{CommChannel, CommandMultiplexer};
 pub use parser::parse_artisan_command;
 
 #[cfg(target_arch = "riscv32")]
-use crate::hardware::uart::{send_response, uart_reader_task};
+use crate::hardware::uart::send_response;
 
 // Production command path uses the Embassy channel
 // (`ServiceContainer::get_artisan_channel`, ARTISAN_CMD_CHANNEL_SIZE = 16).
@@ -47,11 +45,4 @@ impl ArtisanInput {
     pub async fn send_response(&mut self, response: &str) -> Result<(), InputError> {
         send_response(response).await
     }
-}
-
-/// Spawn the UART reader task on the Embassy executor (device only).
-#[cfg(target_arch = "riscv32")]
-pub fn start_uart_tasks(spawner: &embassy_executor::Spawner) -> Result<(), InputError> {
-    spawner.spawn(uart_reader_task().map_err(|_| InputError::UartError)?);
-    Ok(())
 }

@@ -14,16 +14,6 @@ reason = "Used by the embedded Async USB transport even though udeps reports it 
 expires = "2026-12-31"
 
 [[allow]]
-package = "embedded-hal-bus"
-reason = "Used by the hardware instrumentation helpers and intentionally kept until the bus split is verified."
-expires = "2026-12-31"
-
-[[allow]]
-package = "embedded-io"
-reason = "Needed by the shared UART/USB IO adapters even though the host audit runner cannot trace their usage."
-expires = "2026-12-31"
-
-[[allow]]
 package = "libm"
 reason = "Math helpers consumed by build-time constants and `no_std` interpolation; flagged by udeps incorrectly."
 expires = "2026-12-31"

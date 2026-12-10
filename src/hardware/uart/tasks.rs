@@ -60,15 +60,6 @@ pub async fn send_response(response: &str) -> Result<(), crate::input::InputErro
     Ok(())
 }
 
-/// Send streaming data via UART (multiplexer-aware).
-pub async fn send_stream(data: &str) -> Result<(), crate::input::InputError> {
-    let output_channel = ServiceContainer::get_output_channel();
-    let line = String::<TRACE_EVENT_MAX_LEN>::try_from(data)
-        .map_err(|_| crate::input::InputError::BufferFull)?;
-    crate::hardware::error_counters::try_send_output(output_channel, line);
-    Ok(())
-}
-
 /// Process command data directly (legacy compatibility, mainly for tests).
 ///
 /// Processes each complete line in `data` in order; a trailing unterminated

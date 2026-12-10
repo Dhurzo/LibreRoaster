@@ -74,11 +74,3 @@ pub static QUEUE_PROCESSOR_METRICS: QueueProcessorMetrics = QueueProcessorMetric
 pub fn record_queue_depth(depth: usize) {
     QUEUE_PROCESSOR_METRICS.record_depth(depth);
 }
-
-/// Observable snapshot of the queue metrics
-/// `(queue_depth, max_depth, backlog_events)`.
-///
-/// Currently unconsumed (BUG-2d-3): no STATUS/telemetry path reads it.
-pub fn queue_metrics_snapshot() -> (usize, usize, usize) {
-    QUEUE_PROCESSOR_METRICS.snapshot()
-}

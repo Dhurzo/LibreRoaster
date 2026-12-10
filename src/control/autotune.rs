@@ -166,14 +166,6 @@ impl StepTest {
         })
     }
 
-    /// Heater duty (%) the test is driving right now.
-    pub fn current_drive(&self) -> f32 {
-        match self.phase {
-            Phase::Baseline => self.base,
-            Phase::Step { .. } => self.base + self.step,
-        }
-    }
-
     /// Advance one control tick. `t` = seconds since start, `bt` = BT (°C).
     pub fn tick(&mut self, t: f32, bt: f32) -> TuneTick {
         if !bt.is_finite() || !t.is_finite() {

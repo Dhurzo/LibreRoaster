@@ -47,11 +47,6 @@ impl MockThermometer {
         self.inject_error = None;
     }
 
-    /// Set the temperature returned when no error is injected.
-    pub fn set_default_temp(&mut self, temp: f32) {
-        self.default_temp = temp;
-    }
-
     /// Fail the next `n` `read_temperature` calls. Applied to the shared
     /// state, so a clone configured BEFORE `RoasterControl::new` can also be
     /// re-armed from the test after the mock was moved in.

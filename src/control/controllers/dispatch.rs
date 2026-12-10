@@ -192,11 +192,6 @@ impl CommandDispatcher {
         self.artisan_handler.get_manual_fan()
     }
 
-    /// Clear the committed Artisan manual values.
-    pub fn clear_artisan_manual(&mut self) {
-        self.artisan_handler.clear_manual();
-    }
-
     /// Current PID integrator value.
     pub fn pid_integrator_value(&self) -> f32 {
         self.temp_handler.pid_integrator_value()

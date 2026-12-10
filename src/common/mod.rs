@@ -259,11 +259,6 @@ impl StubThermometer {
         }
     }
 
-    /// Set the temperature to be returned by read_temperature()
-    pub fn set_temp(&self, temp: f32) {
-        *self.temp.borrow_mut() = temp;
-    }
-
     /// Check if a specific call was recorded
     pub fn has_call(&self, call: &ThermometerCall) -> bool {
         self.calls.borrow().contains(call)

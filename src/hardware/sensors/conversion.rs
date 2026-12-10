@@ -8,8 +8,6 @@
 use crate::control::RoasterError;
 use crate::hardware::max31856::Max31856Error;
 use embassy_time::Instant;
-#[cfg(all(target_arch = "riscv32", not(feature = "simulated-sensors")))]
-use embedded_hal::spi::SpiDevice;
 
 #[cfg(all(target_arch = "riscv32", not(feature = "simulated-sensors")))]
 use crate::hardware::max31856::{bt_spi::BtSpi, et_spi::EtSpi, Max31856};
@@ -97,15 +95,10 @@ pub struct SensorFault {
     /// Aggregated flag: any bit in the fault register is set, *including*
     /// CJ High / TC Range / CJ Range (0x20 / 0x40 / 0x80).
     pub fault_detected: bool,
-    /// Back-compat alias. The MAX31856 has no dedicated "short to GND" bit
-    /// (that name comes from the older MAX6675). Kept as a NoOp for
-    /// compatibility; prefer the correctly-named `tc_low` / `cj_range_fault` etc.
-    #[deprecated(note = "MAX31856 has no short-to-GND bit; use tc_low or cj_range_fault")]
-    pub short_to_gnd: bool,
 }
 
 impl SensorFault {
-    #[allow(dead_code, deprecated)]
+    #[allow(dead_code)]
     fn from_register(fault: u8) -> Self {
         // MAX31856 Fault Status Register (0x0F) bit map (datasheet, MSB=bit7):
         //   0x01 (bit 0) = Open   — Thermocouple open-circuit fault
@@ -127,7 +120,6 @@ impl SensorFault {
             cj_range_fault: fault & 0x80 != 0,
             // Any bit set is a fault.
             fault_detected: fault != 0,
-            short_to_gnd: false,
             invalid_temperature: (fault & 0x04 != 0) || (fault & 0x08 != 0),
             communication_error: false,
         }
@@ -443,31 +435,6 @@ impl SensorConversionHub {
             self.last_sample = Some(sample);
             Ok(sample)
         }
-    }
-
-    #[cfg(all(target_arch = "riscv32", not(feature = "simulated-sensors")))]
-    #[allow(dead_code)]
-    async fn read_bean_async(&mut self) -> SensorChannelResult {
-        Self::read_sensor_async(&mut self.bean_sensor).await
-    }
-
-    #[cfg(all(target_arch = "riscv32", not(feature = "simulated-sensors")))]
-    #[allow(dead_code)]
-    async fn read_env_async(&mut self) -> SensorChannelResult {
-        Self::read_sensor_async(&mut self.env_sensor).await
-    }
-
-    #[cfg(all(target_arch = "riscv32", not(feature = "simulated-sensors")))]
-    #[allow(dead_code)]
-    async fn read_sensor_async<SPI>(sensor: &mut Max31856<SPI>) -> SensorChannelResult
-    where
-        SPI: SpiDevice,
-    {
-        let reading = sensor.read_raw_temperature_async().await?;
-        Ok((
-            convert_raw_temp(reading.raw_temp),
-            SensorFault::from_register(reading.fault),
-        ))
     }
 
     #[cfg(all(target_arch = "riscv32", not(feature = "simulated-sensors")))]

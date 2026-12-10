@@ -295,11 +295,6 @@ impl ActuatorController {
         status.ssr_hardware_status = self.heater.get_status();
     }
 
-    /// Write heater power directly (bypasses slew limit and cycle guard).
-    pub fn set_heater_power(&mut self, power: f32) -> Result<(), RoasterError> {
-        self.heater.set_power(power)
-    }
-
     /// Write fan speed via the emergency path (no floor or clamp applied).
     pub fn set_fan_raw(&mut self, speed: f32) -> Result<(), RoasterError> {
         self.fan.emergency_set_speed(speed)

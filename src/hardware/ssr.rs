@@ -144,40 +144,6 @@ where
     DETECT: InputPin,
     PWM: ChannelIFace<'a, LowSpeed> + LedcDutyReader,
 {
-    /// Build a `SsrControl`, forcing the SSR GPIO low and the PWM to 0 %.
-    pub fn new_with_pwm_and_detection(
-        mut pin: PIN,
-        detection_pin: DETECT,
-        pwm_channel: PWM,
-    ) -> Result<Self, SsrError> {
-        pin.set_low().map_err(|_| SsrError::OutputError {
-            source: "pin_init_failed",
-        })?;
-        pwm_channel
-            .set_duty_raw(0)
-            .map_err(|_| SsrError::PwmError {
-                source: "channel_init_failed",
-            })?;
-
-        let ssr = SsrControl {
-            pin,
-            detection_pin,
-            pwm_channel,
-            base: SsrControlBase::new(),
-            _phantom: PhantomData,
-        };
-
-        // Boot-time detection is uninformative at duty=0 (pin HIGH is the
-        // expecter OFF state, NOT evidence of missing hardware). The
-        // `detect_heat_source` runs from `periodic_check` once enough duty is
-        // commanded for the pin read to be meaningful.
-        info!(
-            "SSR control initialized with PWM - heat source: {:?}",
-            ssr.base.hardware_status
-        );
-        Ok(ssr)
-    }
-
     fn detect_heat_source(&mut self, current_time: u32) -> Result<(), SsrError> {
         self.base
             .detect_heat_source(current_time, || self.detection_pin.is_low())

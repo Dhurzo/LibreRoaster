@@ -16,9 +16,6 @@ pub use driver::{UsbCdcDriver, UsbCdcError};
 pub use driver::{UsbCdcError, UsbCdcRxDriver, UsbCdcTxDriver};
 pub use tasks::usb_reader_task;
 
-/// USB CDC line rate reported to the host (115200 8N1).
-pub const USB_CDC_BAUD_RATE: u32 = 115200;
-
 /// Build the USB serial JTAG peripheral and initialize the embedded CDC driver.
 #[cfg(target_arch = "riscv32")]
 pub fn initialize_usb_cdc_system(

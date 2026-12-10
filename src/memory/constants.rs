@@ -24,14 +24,6 @@ pub const REPORT_BUFFER_SIZE: usize = 64;
 /// Alias of `ROR_WINDOW_SIZE` (10 × 4 B ≈ 40 B).
 pub const BT_HISTORY_SIZE: usize = ROR_WINDOW_SIZE;
 
-/// Stage/state name tag (e.g. `Heating`, `Error`). 16 B covers the longest
-/// `RoasterState` debug name plus `TRACE` prefix.
-pub const STAGE_NAME_MAX_LEN: usize = 16;
-
-/// Non-critical status wire line (`#OK`, `STATUS …`). 64 B mirrors
-/// `REPORT_BUFFER_SIZE`; not on the hot error path.
-pub const STATUS_MSG_MAX_LEN: usize = 64;
-
 /// UART/USB RX command buffer — 256 B matches the transport's 255 B ceiling
 /// (`transport_tasks` heapless::String<256>) plus delimiter normalisation.
 pub const COMMAND_BUFFER_SIZE: usize = 256;
@@ -44,39 +36,6 @@ pub const RESPONSE_BUFFER_SIZE: usize = 512;
 /// `PolicyOutcome` reason strings; not in the hot tick.
 pub const POLICY_MSG_MAX_LEN: usize = 96;
 
-/// Max tokens after splitting an Artisan line on `; , =` / space. 8 covers
-/// `PROFILE;0,0;30,150;60,200;90,225` style bursts; longer lines use FIFO.
-pub const PARSE_TOKENS_MAX: usize = 8;
-
-/// Single parameter/token scratch (e.g. `"250.0"`, `"OT1"`). 32 B covers
-/// `heapless::String<256>` token slices with margin for `PID;GAIN` triples.
-pub const PARAM_VALUE_MAX_LEN: usize = 32;
-
-/// Instrumentation TRACE JSON line (`stage,elapsed,guard,wd`). 128 B covers
-/// `stage_instrumentation::StageReporter` output at `TRACE_EVENT_MAX_LEN=256`
-/// truncated to heapless.
-pub const INSTRUMENT_BUFFER_SIZE: usize = 128;
-
-/// Roast profile name (init-time config). 32 B covers `PROFILE` tag plus
-/// user label; stored once per `FanProfile`/`RoastProfile`.
-pub const PROFILE_NAME_MAX_LEN: usize = 32;
-
-/// Safety event queue depth — 16 slots for `ArtisanCommand` / `RoasterCommand`
-/// without alloc; bounds tick latency (see `ServiceContainer::ARTISAN_CMD_CHANNEL_SIZE`).
-pub const SAFETY_EVENT_QUEUE_SIZE: usize = 16;
-
-/// Real-time log line (`log` crate). 96 B covers `warn!`/`info!` formatting
-/// outside the hot path; larger lines are truncated by `heapless`.
-pub const LOG_MSG_MAX_LEN: usize = 96;
-
-/// Diagnostic dump line (full `SystemStatus` debug). 256 B covers
-/// `format_status_response` worst case; used by `STATUS`/`DUMP` handlers.
-pub const DIAGNOSTIC_MSG_MAX_LEN: usize = 256;
-
-/// Sensor/control calibration scratch. 64 B covers `MAX31856` register block
-/// (8 B) plus conversion text; init-time only.
-pub const CALIBRATION_BUFFER_SIZE: usize = 64;
-
 /// Time formatting buffer size
 ///
 /// Used for timestamp formatting in seconds and milliseconds
@@ -87,10 +46,6 @@ pub const CALIBRATION_BUFFER_SIZE: usize = 64;
 /// risk `write!` returning `Err` at 100 000+ s and leaving the timestamp
 /// silently truncated (the upstream `try_send` swallows the failure).
 pub const TIME_FORMAT_SIZE: usize = 16;
-
-/// Safety-critical error wire line (`SAFETY …` / `ERR safety_fault …`).
-/// 128 B matches `ERROR_MSG_MAX_LEN`.
-pub const SAFETY_ERROR_MSG_MAX_LEN: usize = 128;
 
 /// ROR sliding window — 10 samples × 4 B ≈ 40 B per deque at 1 Hz
 /// (≈ 10 s window). Matches `BT_HISTORY_SIZE`.

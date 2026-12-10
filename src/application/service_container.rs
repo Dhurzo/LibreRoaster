@@ -154,11 +154,6 @@ impl ServiceContainer {
         })
     }
 
-    /// Returns true once a watchdog feeder has been installed.
-    pub fn watchdog_available(&self) -> bool {
-        critical_section::with(|cs| self.watchdog_feeder.borrow(cs).borrow().is_some())
-    }
-
     /// Returns the compile-time-initialized singleton container.
     pub fn get_instance() -> &'static ServiceContainer {
         // Compile-time initialized singleton. The EmbassyMutex starts empty
@@ -313,30 +308,6 @@ impl ServiceContainer {
             ContainerError::SensorError { reason }
         })
     }
-
-    /// Runs `f` against the Artisan input state, or `NotInitialized` if absent.
-    pub fn with_artisan_input<R, F>(f: F) -> Result<R, ContainerError>
-    where
-        F: FnOnce(&mut ArtisanInput) -> R,
-    {
-        critical_section::with(|cs| {
-            let container = Self::get_instance();
-            match container.artisan_input.borrow(cs).borrow_mut().as_mut() {
-                Some(artisan_input) => Ok(f(artisan_input)),
-                None => Err(ContainerError::NotInitialized),
-            }
-        })
-    }
-
-    /// Returns a sender half for pushing parsed commands into the command channel.
-    pub fn get_command_sender() -> embassy_sync::channel::Sender<
-        'static,
-        CriticalSectionRawMutex,
-        TracedCommand,
-        ARTISAN_CMD_CHANNEL_SIZE,
-    > {
-        ARTISAN_CMD_CHANNEL.sender()
-    }
 }
 
 /// Errors surfaced when accessing service-container-owned resources.
@@ -424,24 +395,3 @@ mod async_lock_depth {
 
 /// Re-exports the (test/metrics) async-lock depth helpers.
 pub use async_lock_depth::{async_lock_depth_max_for_tests, reset_async_lock_metrics_for_tests};
-
-#[cfg(test)]
-impl ServiceContainer {
-    /// Full state reset for test isolation.
-    ///
-    /// Uses `try_lock()` to drain the async slot. If the lock is currently
-    /// held (e.g. by a previously panicked test), the slot is left untouched
-    /// rather than blocking test teardown.
-    pub fn reset_for_test() {
-        if let Ok(mut guard) = Self::get_instance().roaster.try_lock() {
-            *guard = None;
-        }
-        critical_section::with(|cs| {
-            let container = Self::get_instance();
-            let _ = container.artisan_input.borrow(cs).borrow_mut().take();
-            let _ = container.watchdog_feeder.borrow(cs).borrow_mut().take();
-        });
-        while Self::get_artisan_channel().try_receive().is_ok() {}
-        while Self::get_output_channel().try_receive().is_ok() {}
-    }
-}

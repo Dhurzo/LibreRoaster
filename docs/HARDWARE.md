@@ -91,8 +91,7 @@ reset. The safe failure direction is airflow with no heat.
   bound to LEDC channel 1;
 - **Timer1** for the fan at **25 kHz** (8-bit), bound to LEDC channel 0.
 
-The `SSR_LEDC_CHANNEL`/`SSR_LEDC_TIMER`/`FAN_LEDC_CHANNEL`/`FAN_LEDC_TIMER` constants mirror this
-mapping, but the init path currently hard-codes timer and channel numbers. Treat the init path and
+The init path hard-codes the timer and channel numbers; treat the init path and
 its boot assertions as the enforced mapping.
 
 ## 7. Timing Values That Matter Physically

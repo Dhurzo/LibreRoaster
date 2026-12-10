@@ -808,20 +808,6 @@ impl SimulatedSensorSource {
         self
     }
 
-    /// Attach thermal plant with explicit initial temps (e.g. after charge).
-    pub fn with_thermal_plant_and_initial(
-        mut self,
-        config: ThermalPlantConfig,
-        bean_true: f32,
-        et_true: f32,
-    ) -> Self {
-        let plant = ThermalPlant::new_with_initial(config, bean_true, et_true);
-        self.last_temps = plant.measured();
-        self.plant = Some(plant);
-        self.last_update_instant = Some(Instant::now());
-        self
-    }
-
     /// Update the plant's actuator inputs (heater 0..100%, fan 0..100%).
     /// The next `current_temperatures()` will advance the plant using these
     /// values and elapsed dt. No-op when no plant attached.

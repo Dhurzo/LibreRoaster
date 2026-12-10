@@ -1916,21 +1916,9 @@ impl RoasterControl {
     }
 
     // Mutable accessor methods
-    /// Mutable access to the `SensorController`.
-    pub fn sensor_mut(&mut self) -> &mut SensorController {
-        &mut self.sensor
-    }
-    /// Mutable access to the `ActuatorController`.
-    pub fn actuator_mut(&mut self) -> &mut ActuatorController {
-        &mut self.actuator
-    }
     /// Mutable access to the `SafetyController`.
     pub fn safety_mut(&mut self) -> &mut SafetyController {
         &mut self.safety
-    }
-    /// Mutable access to the `CommandDispatcher`.
-    pub fn dispatch_mut(&mut self) -> &mut CommandDispatcher {
-        &mut self.dispatch
     }
 }
 

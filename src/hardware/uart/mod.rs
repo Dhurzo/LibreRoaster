@@ -24,13 +24,7 @@ pub use driver::UartDriver;
 pub use driver::{UartRxDriver, UartTxDriver};
 // Output goes through `dual_output_task` via the shared output channel.
 // Keep the reader + the helper re-exports.
-pub use tasks::{process_command_data, send_response, send_stream, uart_reader_task};
-
-#[allow(unused_imports)]
-pub use crate::hardware::transport_tasks::EVENT_QUEUE_SIZE;
-
-/// UART line rate used for the Artisan serial session (115200 8N1).
-pub const UART_BAUD_RATE: u32 = 115200;
+pub use tasks::{process_command_data, send_response, uart_reader_task};
 
 #[cfg(target_arch = "riscv32")]
 use esp_hal::gpio::interconnect::{PeripheralInput, PeripheralOutput};

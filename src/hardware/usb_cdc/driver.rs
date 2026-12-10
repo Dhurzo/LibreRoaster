@@ -230,9 +230,3 @@ pub async fn usb_cdc_write_bytes(_data: &[u8]) -> Result<(), UsbCdcError> {
 pub async fn usb_cdc_read_bytes(_buffer: &mut [u8]) -> Result<usize, UsbCdcError> {
     Ok(0)
 }
-
-#[cfg(test)]
-#[cfg(not(target_arch = "riscv32"))]
-pub fn get_usb_cdc_driver() -> Option<&'static mut UsbCdcDriver> {
-    None
-}

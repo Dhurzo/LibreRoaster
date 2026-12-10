@@ -213,27 +213,6 @@ impl ThermalPlant {
     pub fn config(&self) -> ThermalPlantConfig {
         self.config
     }
-
-    /// Estimate instantaneous bean RoR (°C/s) from last step's delta.
-    /// Caller must track previous `bean_true` if exact; this helper uses
-    /// a small finite difference via `libm` for noise-free reading.
-    pub fn estimate_ror_c_per_s(&self, prev_bean_true: f32, dt_secs: f32) -> f32 {
-        if dt_secs <= 1e-6 {
-            return 0.0;
-        }
-        let ror = (self.bean_true - prev_bean_true) / dt_secs;
-        if ror.is_finite() {
-            ror
-        } else {
-            0.0
-        }
-    }
-
-    /// For determinism checks: hash state via libm not needed.
-    #[allow(dead_code)]
-    pub fn debug_state(&self) -> (f32, f32, f32, f32) {
-        (self.drum_true, self.bean_true, self.bean_meas, self.et_meas)
-    }
 }
 
 #[cfg(test)]
