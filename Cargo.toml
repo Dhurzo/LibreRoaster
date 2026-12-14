@@ -142,7 +142,7 @@ static_cell = "2.1.1"
 embassy-sync = "0.7.2"
 futures = { version = "0.3", features = ["thread-pool"] }
 proptest = "1"
-proptest-derive = "0.8"
+proptest-derive = "0.9"
 
 [profile.dev]
 # Rust debug is too slow.
